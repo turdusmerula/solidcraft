@@ -1,0 +1,6 @@
+# Keep the build context lean when this checkout is bind-mounted as a
+# docker build context (solidcraft-build-container prewarms dependencies from
+# it): build artifacts and VCS data are never needed inside the image.
+target/
+target-*/
+.git/

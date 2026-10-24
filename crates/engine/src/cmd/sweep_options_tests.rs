@@ -1,11 +1,15 @@
 //! Sweep options through the commands: orientation, twist and end scale on solid.sweep and
-//! surface.sweep, checked against analytic values; naming, saving and hostile values.
+//! surface.sweep, checked against analytic values; naming, saving and hostile values; and
+//! solid.simple_sweep, which sweeps a custom profile along the helix whose axis, length and
+//! direction come from two picked points.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use serde_json::{Value, json};
+use solidcraft_doc::FeatureKind;
+use solidcraft_geom::Vec3;
 
 use crate::Session;
 

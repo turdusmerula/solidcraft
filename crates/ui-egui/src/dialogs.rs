@@ -70,6 +70,7 @@ pub const MODIFIERS: &[ToolModifiers] = &[
     ToolModifiers { tool: "inspect.measure", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
     ToolModifiers { tool: "solid.loft", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
     ToolModifiers { tool: "solid.sweep", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
+    ToolModifiers { tool: "solid.simple_sweep", scopes: SELECT_ONLY, bindings: &[], audit: Audit::VerifiedNoOp },
     // Move: no Alt-copy / inventable chords; inherits Selection + Manipulator only.
     ToolModifiers { tool: "solid.move", scopes: SELECT_MANIP, bindings: &[], audit: Audit::VerifiedNoOp },
     ToolModifiers { tool: "solid.hole", scopes: SELECT_MANIP, bindings: &[], audit: Audit::VerifiedNoOp },
@@ -253,6 +254,14 @@ crate::dialog_descriptor::dialog_descriptors! {
             Sweep {
                 operation: usize,
                 opts: crate::dialogs_sweep::SweepOpts,
+            },
+            /// Sweep a custom profile along the helix whose axis runs from the Start point to the
+            /// End point (they give the center of rotation, the length and the direction),
+            /// winding it about that axis by `angle` (the sign sets the winding direction). The
+            /// engine builds the helical path itself.
+            SimpleSweep {
+                angle: String,
+                operation: usize,
             },
             /// Halfway between two planes or planar faces.
             Midplane,
@@ -1098,6 +1107,22 @@ impl Dialog {
                     rail2,
                 ]
             }),
+            "solid.simple_sweep" => Dialog::new(
+                Kind::SimpleSweep { angle: "45 deg".into(), operation: usize::from(has_bodies) },
+                vec![
+                    SelInput::new("Profile", PROFILES, false),
+                    SelInput::new(
+                        "Start",
+                        selection::VERTICES | selection::POINTS | selection::EDGES | selection::FACES | selection::PLANE_POINTS,
+                        false,
+                    ),
+                    SelInput::new(
+                        "End",
+                        selection::VERTICES | selection::POINTS | selection::EDGES | selection::FACES | selection::PLANE_POINTS,
+                        false,
+                    ),
+                ],
+            ),
             "solid.move" => Dialog::new(crate::dialogs_move::kind(0, &s.doc), crate::dialogs_move::inputs(0)),
             "solid.hole" => Dialog::new(hole_defaults(s), single_hole_inputs()),
             "solid.box" => Dialog::new(
@@ -2855,6 +2880,7 @@ fn title(k: &Kind) -> &'static str {
         Kind::PatternCirc { .. } => "CIRCULAR PATTERN",
         Kind::Loft { .. } => "LOFT",
         Kind::Sweep { .. } => "SWEEP",
+        Kind::SimpleSweep { .. } => "SIMPLE SWEEP",
         Kind::Move { .. } => "MOVE",
         Kind::Hole { .. } => "HOLE",
         Kind::Primitive { cmd, .. } => match *cmd {
@@ -5988,6 +6014,17 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             crate::dialogs_sweep::params(app, opts, sels(d, 2).first(), [sels(d, 3), sels(d, 4)], &mut p)?;
             ("solid.sweep", p)
         }
+        Kind::SimpleSweep { angle, operation } => {
+            need(0, "a profile")?;
+            let (sketch, idx) = profiles();
+            let picked = |i: usize, label: &str| {
+                sels(d, i).first().and_then(|s| sel_world_point(app, s)).ok_or_else(|| format!("select a {label} point (a vertex or a sketch point)"))
+            };
+            (
+                "solid.simple_sweep",
+                json!({"sketch": sketch, "profiles": idx, "start": pt(picked(1, "start")?), "end": pt(picked(2, "end")?), "angle": angle, "operation": OPS.get(*operation).copied().unwrap_or("new")}),
+            )
+        }
         Kind::OffsetPlane { .. } => {
             need(0, "a plane")?;
             let base = plane_arg(app, sels(d, 0).first())?;
@@ -8088,6 +8125,28 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                     Some(body) => path_edges.iter().filter_map(|p| edge_sel_on(s, Some(body.0.as_str()), p.0)).collect(),
                     None => path.iter().map(|id| crate::selection::curve_pick(id, path_sketch.0, s.active_sketch)).collect(),
                 };
+            }
+            if !targets.is_empty() {
+                d.extra.insert("targets".into(), json!(targets));
+            }
+            d
+        }
+        FeatureKind::HelixSweep { sketch, profiles, start: hs_start, end: hs_end, angle, operation, targets } => {
+            let mut d = start("solid.simple_sweep")?;
+            d.kind = Kind::SimpleSweep { angle: angle.to_string(), operation: op_index(operation) };
+            let frame = feature_frame(s, f.component);
+            let items = st.sketch(sketch.0).map(|ss| profile_indices(ss, profiles)).unwrap_or_default();
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.items = items.into_iter().map(|index| Sel::Profile { sketch: sketch.0, index }).collect();
+            }
+            let world = |pe: &solidcraft_engine::doc::PointExpr| {
+                let c = |e: &solidcraft_engine::doc::Expr| s.doc.eval(e, ValueKind::Length).unwrap_or(0.0);
+                solidcraft_engine::geom::Vec3::new(c(&pe[0]), c(&pe[1]), c(&pe[2]))
+            };
+            for (i, at) in [(1, hs_start), (2, hs_end)] {
+                if let Some(inp) = d.inputs.get_mut(i) {
+                    inp.items = vec![Sel::Vertex { body: String::new(), point: solidcraft_engine::doc::apply_point(&frame, world(at)) }];
+                }
             }
             if !targets.is_empty() {
                 d.extra.insert("targets".into(), json!(targets));

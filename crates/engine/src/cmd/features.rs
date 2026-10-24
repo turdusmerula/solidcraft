@@ -66,6 +66,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SWEEP_CONTRACT)
         .output(output_schema_for::<FeatureResult>)
         .params("sketch: profile sketch; profiles?; path_sketch: sketch; path: [curve ids in order]; path_body?: body name; path_edges?: [points on its edges] (the path is a chain of that body's edges, instead of a sketch's curves); orientation?: perpendicular (default: square to the path, turning with it) | parallel (as drawn: the profile moves without turning; the path must keep crossing its plane) | [x,y,z] (square to the path, its turn about the path fixed by this direction); twist?: angle expr (the profile turns this much about the path over its length; within 4 turns); scale?: expr (the profile's scale at the end, linear along the path; 0.01…100); rails?: [{sketch?: sketch (default path_sketch), curves: [curve ids in order]}] (guide rails, one or two, each meeting every plane square to the path once along it, from the end nearest the path's start: one rail turns the profile so its point where the rail starts stays on the rail and scales it with the rail's distance from the path; two rails carry it between them, its points where they start staying on both; rails take the default orientation, no twist and no scale, and a path without sharp corners); rail_fit?: scale (default: the profile grows and shrinks evenly) | stretch (only across to the rail, between the rails); operation?, touching?, targets?, name?, body_name?"),
+    CommandSpec::new("solid.simple_sweep", "Simple Sweep", simple_sweep)
+        .at("SOLID", "CREATE")
+        .icon("sweep")
+        .params("sketch?: id|name (default: active or last sketch); profiles?; start: [x,y,z] in mm; end: [x,y,z] in mm (the line start → end is the helix axis: the sweep travels along it, winding around it); angle: angle expr (nonzero, at most four turns; how far the profile winds around the axis over the sweep, its sign the winding direction); operation?, targets?, name?, body_name?"),
     CommandSpec::new("solid.loft", "Loft", loft).at("SOLID", "CREATE").icon("loft").params("sections: [{sketch, profiles?} | {sketch, point: id} (an apex)] (2…50, in order; matching hole counts, no holes at an apex); rails?: [{sketch, curves: [ids in order]}] (one or two guide rails from the first section to the last, through every section's outline: the loft follows them between the sections; not with sections that have holes); rail_fit?: scale|stretch (default scale: with one rail the sections grow evenly with the rail's distance from their middle, with two with the distance between the rails; stretch: only that way); operation?, touching?, targets? (Join excludes hidden bodies from automatic targets; explicit targets or participants may include them), name?, body_name?"),
     CommandSpec::new("solid.box", "Box", crate::checked!("solid.box", prim_box))
         .at("SOLID", "CREATE")
@@ -3853,6 +3857,48 @@ fn sweep(s: &mut Session, p: &Value) -> Result<Value> {
 /// A sweep's path (#2216): a chain of a body's edges (`path_body` and `path_edges`) or the
 /// curves of a sketch (`path_sketch` and `path`). The body's edges are a point on each edge of
 /// the chain; the path runs from the end nearest the profile.
+
+/// axis by `angle` (the sign of the angle sets the winding direction) — one parametric
+/// feature; the profile's offset from the axis is the coil radius.
+fn simple_sweep(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.simple_sweep";
+    let sketch = feature_sketch(s, p, cmd)?;
+    let start = point_param(s, p, "start", cmd)?.ok_or_else(|| bad(cmd, "`start` must be a point [x,y,z]"))?;
+    let end = point_param(s, p, "end", cmd)?.ok_or_else(|| bad(cmd, "`end` must be a point [x,y,z]"))?;
+    let angle = req_expr(cmd, p, "angle")?;
+    check_expr(s, &angle, Kind::Angle, cmd, "angle")?;
+    let eval_point = |pe: &PointExpr, what: &str| -> Result<Vec3> {
+        let mut v = [0.0; 3];
+        for (slot, e) in v.iter_mut().zip(pe.iter()) {
+            *slot = s.doc.eval(e, Kind::Length).map_err(|err| bad(cmd, format!("{what}: {err}")))?;
+        }
+        Ok(Vec3::new(v[0], v[1], v[2]))
+    };
+    if eval_point(&start, "start")?.dist(eval_point(&end, "end")?) < 1e-6 {
+        return Err(bad(cmd, "`start` and `end` must be distinct points (they define the helix axis)"));
+    }
+    let a = s.doc.eval(&angle, Kind::Angle).map_err(|e| bad(cmd, format!("angle: {e}")))?;
+    if a == 0.0 {
+        return Err(bad(cmd, "the angle must be nonzero: its sign sets the winding direction"));
+    }
+    if a.abs() > solidcraft_kernel::SweepControl::MAX_TWIST {
+        return Err(bad(cmd, "the angle must be within four turns (1440 deg)"));
+    }
+    add_feature(
+        s,
+        p,
+        FeatureKind::HelixSweep {
+            sketch: SketchId(sketch),
+            profiles: profiles(p, cmd)?,
+            start,
+            end,
+            angle,
+            operation: operation(p, cmd)?,
+            targets: string_list(p, "targets").into_iter().map(BodyName).collect(),
+        },
+    )
+}
+
 pub(super) fn sweep_path(s: &Session, p: &Value, cmd: &str) -> Result<(u64, Vec<String>, Option<BodyName>, Vec<Position>)> {
     if p.get("path_body").is_some_and(|b| !b.is_null()) {
         let body = str_(p, "path_body").ok_or_else(|| bad(cmd, "`path_body` must be a body name"))?;

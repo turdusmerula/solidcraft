@@ -2703,12 +2703,15 @@ fn placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>) -> u64
         }
         // A sweep's profile and the rails' components place them too.
         let profile = match &f.kind {
-            FeatureKind::Sweep { sketch, .. } | FeatureKind::SurfaceSweep { sketch, .. } => Some(sketch),
+            FeatureKind::Sweep { sketch, .. } | FeatureKind::SurfaceSweep { sketch, .. } | FeatureKind::HelixSweep { sketch, .. } => Some(sketch),
             _ => None,
         };
         for sketch in profile.into_iter().chain(rails.iter().map(|r| &r.sketch)) {
             reads.sketch(doc, sketch.0);
         }
+    }
+    if let FeatureKind::HelixSweep { sketch, .. } = &f.kind {
+        reads.sketch(doc, sketch.0);
     }
     // A network through 3D sketch curves reads their points through the components the
     // feature and those sketches are placed in, as a sweep's wired path does.
@@ -4219,6 +4222,7 @@ fn feature_operation(f: &Feature) -> Option<Operation> {
         | FeatureKind::Cone { operation, .. }
         | FeatureKind::Loft { operation, .. }
         | FeatureKind::Sweep { operation, .. }
+        | FeatureKind::HelixSweep { operation, .. }
         | FeatureKind::Pipe { operation, .. }
         | FeatureKind::Coil { operation, .. }
         | FeatureKind::BoundaryFill { operation, .. }
@@ -7522,6 +7526,27 @@ fn feature_tools_with_constructor(
             }
             regions.iter().map(|r| Ok(tool(r, kernel::sweep_with(&ss.plane, r, &segs, &ctl)?))).collect()
         }
+        FeatureKind::HelixSweep { sketch, profiles, start, end, angle, .. } => {
+            let ss =
+                st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch} (it must come earlier in the timeline)")))?;
+            let regions = solidcraft_sketch::merge_regions(&select_profiles(ss, profiles)?);
+            let s0 = point(vals, start)?;
+            let s1 = point(vals, end)?;
+            let axis = s1 - s0;
+            let len = axis.len();
+            if !(len > 1e-6) {
+                return Err(DocError::Invalid("helix sweep: `start` and `end` must be distinct points".into()));
+            }
+            let a = val(vals, angle, Kind::Angle)?;
+            if !(a.is_finite() && a != 0.0) {
+                return Err(DocError::Invalid("helix sweep: the angle must be nonzero".into()));
+            }
+            let turns = a.abs() / std::f64::consts::TAU;
+            // A negative angle winds the other way while still travelling start → end.
+            let (k, pitch) = if a > 0.0 { (axis * (1.0 / len), len / turns) } else { (axis * (-1.0 / len), -len / turns) };
+            let tool = |r: &Region2, body: Body| crate::lineage::ProfileRoles::swept(Some(ss), Some(r)).tool(body, None);
+            regions.iter().map(|r| Ok(tool(r, kernel::sweep_helix(&ss.plane, r, s0, k, pitch, turns)?))).collect()
+        }
         FeatureKind::Pipe { path_sketch, path, diameter, wall, .. } => {
             let ps =
                 st.sketch(path_sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {path_sketch} (it must come earlier in the timeline)")))?;
@@ -8144,7 +8169,7 @@ fn feature_op(f: &Feature) -> (Operation, Vec<String>) {
         | FeatureKind::Cone { operation, .. } => (*operation, Vec::new()),
         FeatureKind::Hole { .. } => (Operation::Cut, Vec::new()),
         FeatureKind::Pipe { operation, targets, .. } => (*operation, crate::plain(targets)),
-        FeatureKind::Loft { operation, targets, .. } | FeatureKind::Sweep { operation, targets, .. } => (*operation, crate::plain(targets)),
+        FeatureKind::Loft { operation, targets, .. } | FeatureKind::Sweep { operation, targets, .. } | FeatureKind::HelixSweep { operation, targets, .. } => (*operation, crate::plain(targets)),
         FeatureKind::Coil { operation, targets, .. } => (*operation, crate::plain(targets)),
         FeatureKind::CellGrid { targets, .. } => (Operation::Cut, crate::plain(targets)),
         FeatureKind::Rib { .. } => (Operation::Join, Vec::new()),
@@ -9484,8 +9509,8 @@ fn eval_feature(
         | FeatureKind::Revolve { operation, targets, .. }
         | FeatureKind::Loft { operation, targets, .. }
         | FeatureKind::Coil { operation, targets, .. }
-        | FeatureKind::Sweep { operation, targets, .. } => {
-            refuse_ambiguous_targets(doc, st, f, &crate::plain(targets))?;
+        | FeatureKind::Sweep { operation, targets, .. }
+        | FeatureKind::HelixSweep { operation, targets, .. } => {
             let mut constructor = None;
             let mut to_body = None;
             let tools = feature_tools_with_constructor(doc, vals, f, st, &mut constructor, &mut to_body, warning)?;
@@ -10679,6 +10704,7 @@ fn drawn_tools_change_bodies(kind: &FeatureKind) -> bool {
         | FeatureKind::Revolve { operation, .. }
         | FeatureKind::Loft { operation, .. }
         | FeatureKind::Sweep { operation, .. }
+        | FeatureKind::HelixSweep { operation, .. }
         | FeatureKind::Pipe { operation, .. }
         | FeatureKind::Coil { operation, .. } => *operation != Operation::NewBody,
         FeatureKind::CellGrid { .. } => true,

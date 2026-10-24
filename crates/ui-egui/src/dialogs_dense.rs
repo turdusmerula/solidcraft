@@ -43,6 +43,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::Mirror => Some("solid.mirror"),
         Kind::Loft { .. } => Some("solid.loft"),
         Kind::Sweep { .. } => Some("solid.sweep"),
+        Kind::SimpleSweep { .. } => Some("solid.simple_sweep"),
         Kind::Midplane => Some("construct.plane.midplane"),
         Kind::MeshConvert { .. } => Some("mesh.convert"),
         Kind::Construct { command, .. } => Some(command),
@@ -1104,6 +1105,10 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, ui: &mut egui::Ui) -> boo
             enter |= crate::dialogs_sweep::rows_with(ui, opts, "sw", |ui| {
                 crate::op_auto::op_row(ui, "sw_op", operation);
             });
+        }
+        Kind::SimpleSweep { angle, operation } => {
+            enter |= expr_row(ui, "Angle", angle);
+            choice_row(ui, "Operation", "ssw_op", operation, &OP_LABELS);
         }
         k @ Kind::Move { .. } => {
             enter |= crate::dialogs_move::rows(ui, k);

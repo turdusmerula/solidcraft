@@ -1177,6 +1177,30 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         targets: Vec<BodyName>,
     },
+    /// A helical sweep of a sketch profile: it travels along the axis through `start` and
+    /// `end`, winding about that axis by `angle` (the axis is the center of rotation, the
+    /// length and the direction of the helix).
+    HelixSweep {
+        sketch: SketchId,
+        #[walk(profiles_of = sketch)]
+        profiles: ProfileSel,
+        /// The helix axis start.
+        #[serde(with = "point_expr")]
+        #[walk(placement)]
+        start: PointExpr,
+        /// The helix axis end (start → end gives the axis direction and the helix length).
+        #[serde(with = "point_expr")]
+        #[walk(placement)]
+        end: PointExpr,
+        /// How far the profile winds about the axis over the sweep (its sign: the winding
+        /// direction).
+        #[walk(angle = "Angle")]
+        angle: Expr,
+        #[serde(default)]
+        operation: Operation,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        targets: Vec<BodyName>,
+    },
     /// Hollow a body leaving walls of `thickness`, removing the faces at the given points.
     Shell {
         faces: Vec<FacePick>,
@@ -2926,6 +2950,7 @@ impl FeatureKind {
             FeatureKind::Thread { .. } => "ThreadFeature",
             FeatureKind::Loft { .. } => "LoftFeature",
             FeatureKind::Sweep { .. } => "SweepFeature",
+            FeatureKind::HelixSweep { .. } => "HelixSweepFeature",
             FeatureKind::Shell { .. } => "ShellFeature",
             FeatureKind::Draft { .. } => "DraftFeature",
             FeatureKind::Split { .. } => "SplitBodyFeature",
@@ -3181,6 +3206,7 @@ impl FeatureKind {
             FeatureKind::Thread { .. } => "Thread",
             FeatureKind::Loft { .. } => "Loft",
             FeatureKind::Sweep { .. } => "Sweep",
+            FeatureKind::HelixSweep { .. } => "HelixSweep",
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Draft { .. } => "Draft",
             FeatureKind::Split { .. } => "Split",

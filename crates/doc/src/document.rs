@@ -1188,10 +1188,17 @@ pub enum FeatureKind {
         #[serde(with = "point_expr")]
         #[walk(placement)]
         start: PointExpr,
+        /// The axis start picked at a sketch point: followed where the point is now (a vertex
+        /// or expression pick stays at `start`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_ref: Option<SketchPointRef>,
         /// The helix axis end (start → end gives the axis direction and the helix length).
         #[serde(with = "point_expr")]
         #[walk(placement)]
         end: PointExpr,
+        /// The axis end picked at a sketch point: followed where the point is now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_ref: Option<SketchPointRef>,
         /// How far the profile winds about the axis over the sweep (its sign: the winding
         /// direction).
         #[walk(angle = "Angle")]
@@ -2617,6 +2624,15 @@ pub struct SketchPoints {
     pub single: bool,
 }
 
+/// A feature input picked at a sketch point, stored by id: the feature follows the point when
+/// the sketch changes. The feature's own point input keeps the pick's coordinates (where it was
+/// placed, and the fallback for a pick that is not a sketch point).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct SketchPointRef {
+    pub sketch: SketchId,
+    pub point: String,
+}
+
 /// A component: a node of the design tree that owns sketches, features and bodies. The root
 /// (id 0) is the design itself and is not stored.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2758,6 +2774,23 @@ pub struct HoleReference {
     pub distance: Expr,
 }
 
+/// A linear pattern direction: a fixed direction, or a sketch curve (followed when the sketch
+/// changes) whose start also anchors an up-to-reference extent. `dir` keeps the direction as it
+/// was picked: the fallback, and what a direction without a curve uses (anchored at the origin).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct LinearDir {
+    pub dir: Dir,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<LinearDirCurve>,
+}
+
+/// A sketch curve a linear pattern direction follows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
+pub struct LinearDirCurve {
+    pub sketch: SketchId,
+    pub curve: String,
+}
+
 /// Pattern layouts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, solidcraft_derive::Walk)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -2830,6 +2863,49 @@ pub enum PatternKind {
         /// Turn copies with the path's direction (else they keep their orientation).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         orient: bool,
+    },
+    /// Copies on a grid like the rectangular pattern, with directions that can follow sketch
+    /// curves, instances to skip, an up-to-reference extent on direction 1 and an operation that
+    /// combines body copies into their source body.
+    Linear {
+        dir1: LinearDir,
+        /// Not given with `to`: the count follows the reference instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(unitless = "Quantity")]
+        count1: Option<Expr>,
+        #[walk(length = "Spacing")]
+        spacing1: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir2: Option<LinearDir>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(unitless = "Quantity 2")]
+        count2: Option<Expr>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Spacing 2")]
+        spacing2: Option<Expr>,
+        #[serde(default, skip_serializing_if = "default_pattern_alignment")]
+        alignment: solidcraft_sketch::PatternAlignment,
+        #[serde(default, skip_serializing_if = "default_pattern_alignment")]
+        alignment2: solidcraft_sketch::PatternAlignment,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reversed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reversed2: bool,
+        /// Instances not to make: 1-based (i, j) numbers, (1, 1) the first copy.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skip: Vec<[usize; 2]>,
+        /// Up to reference on direction 1: as many instances at `spacing1` as fit between the
+        /// direction's anchor and this point, stopping `to_offset` before it (`count1` is not
+        /// given then).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<SketchPointRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Offset")]
+        to_offset: Option<Expr>,
+        /// What body copies do: separate bodies (the default), or each combined into its source
+        /// body.
+        #[serde(default)]
+        operation: Operation,
     },
 }
 
@@ -2943,6 +3019,7 @@ impl FeatureKind {
             FeatureKind::Combine { .. } => "CombineFeature",
             FeatureKind::Pattern { pattern: PatternKind::Rectangular { .. }, .. } => "RectangularPatternFeature",
             FeatureKind::Pattern { pattern: PatternKind::Path { .. }, .. } => "PathPatternFeature",
+            FeatureKind::Pattern { pattern: PatternKind::Linear { .. }, .. } => "LinearPatternFeature",
             FeatureKind::Pattern { .. } => "CircularPatternFeature",
             FeatureKind::Mirror { .. } => "MirrorFeature",
             FeatureKind::ConstructionPlane { .. } => "ConstructionPlane",
@@ -3199,6 +3276,7 @@ impl FeatureKind {
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::Pattern { pattern: PatternKind::Rectangular { .. }, .. } => "RectangularPattern",
             FeatureKind::Pattern { pattern: PatternKind::Path { .. }, .. } => "PathPattern",
+            FeatureKind::Pattern { pattern: PatternKind::Linear { .. }, .. } => "LinearPattern",
             FeatureKind::Pattern { .. } => "CircularPattern",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::ConstructionPlane { .. } => "Plane",

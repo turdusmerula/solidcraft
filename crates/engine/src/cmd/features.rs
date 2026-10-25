@@ -69,8 +69,8 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("solid.helix_sweep", "Helix Sweep", helix_sweep)
         .at("SOLID", "CREATE")
         .icon("sweep")
-        .params("sketch?: id|name (default: active or last sketch); profiles?; start: [x,y,z] in mm; end: [x,y,z] in mm (the line start → end is the helix axis: the sweep travels along it, winding around it); angle: angle expr (nonzero, at most four turns; how far the profile winds around the axis over the sweep, its sign the winding direction); operation?, targets?, name?, body_name?"),
-    CommandSpec::new("solid.loft", "Loft", loft).at("SOLID", "CREATE").icon("loft").params("sections: [{sketch, profiles?} | {sketch, point: id} (an apex)] (2…50, in order; matching hole counts, no holes at an apex); rails?: [{sketch, curves: [ids in order]}] (one or two guide rails from the first section to the last, through every section's outline: the loft follows them between the sections; not with sections that have holes); rail_fit?: scale|stretch (default scale: with one rail the sections grow evenly with the rail's distance from their middle, with two with the distance between the rails; stretch: only that way); operation?, touching?, targets? (Join excludes hidden bodies from automatic targets; explicit targets or participants may include them), name?, body_name?"),
+        .params("sketch?: id|name (default: active or last sketch); profiles?; start: [x,y,z] in mm; end: [x,y,z] in mm (the line start → end is the helix axis: the sweep travels along it, winding around it); start_ref?, end_ref?: {sketch: id|name, point: sketch point id} (an axis end picked at a sketch point: followed where the point is now, as the sketch changes); angle: angle expr (nonzero, at most four turns; how far the profile winds around the axis over the sweep, its sign the winding direction); operation?, targets?, name?, body_name?"),
+    CommandSpec::new("solid.loft", "Loft", loft).at("SOLID", "CREATE").icon("loft").params("sections: [{sketch, profiles?} | {sketch, point: id} (an apex)] (2…50, in order; matching hole counts, no holes at an apex); rails?: [{sketch, curves: [ids in order]}] (one or two guide rails from the first section to the last, through every section's outline: the loft follows them between the sections; not with sections that have holes); rail_fit?: scale|stretch (default scale: with one rail the sections grow evenly with the rail's distance from their middle, with two with the distance between the rails; stretch: only that way); operation?, targets? (Join excludes hidden bodies from automatic targets; explicit targets or participants may include them), name?, body_name?"),
     CommandSpec::new("solid.box", "Box", crate::checked!("solid.box", prim_box))
         .at("SOLID", "CREATE")
         .icon("box")
@@ -132,8 +132,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("features: [names] | bodies: [names] | components: [names]; axis: X|Y|Z | construction axis name (followed when edited) | {origin, dir} (origin coordinates may be length expressions; the pattern follows them) | {edge|face: [x,y,z]} (a straight or circular edge, or a cylinder, cone or torus face: about its axis, followed as the model changes); count; angle? (default 360 deg; partial arcs include both ends); alignment?: left|center|right (default right; original stays fixed); reversed?: bool (Flip; selects the extra side for even centered counts)"),
     CommandSpec::new("solid.pattern.path", "Pattern on Path", pattern_path)
         .at("SOLID", "CREATE")
-        .icon("pattern_path")
+        .icon("pattern_rect")
         .params("features: [names] | bodies: [names]; path_sketch: sketch; path: [curve ids in order]; count; spacing (between instances) | distance (first to last); orientation?: identical|path; flip?: bool"),
+    CommandSpec::new("solid.pattern.linear", "Linear Pattern", pattern_linear)
+        .at("SOLID", "CREATE")
+        .icon("pattern_rect")
+        .params("features?: [names] | bodies?: [names] | components?: [names]; dir1: [x,y,z]; dir1_curve?: {sketch: id|name, curve: curve id} (the direction, and an up-to-reference anchor, follow the curve when the sketch changes); count1?: expr (required unless to); spacing1: expr; dir2?, dir2_curve?, count2?, spacing2? (a second direction: dir2 or dir2_curve, with count2 and spacing2); alignment?, alignment2?: left|center|right (default right; counts include the original); reversed?, reversed2?: bool; skip?: [[i, j], …] (1-based instances not to make, (1,1) the first copy); to?: {sketch: id|name, point: sketch point id} (up to reference on direction 1: as many instances at spacing1 as fit between the direction anchor and the point); offset?: expr (stop this far before the point); operation?: new|join|cut|intersect (body copies: separate bodies, the default, or each combined into its source body)"),
     CommandSpec::new("solid.mirror", "Mirror", mirror).at("SOLID", "CREATE").icon("mirror").params("features: [names] | bodies: [names] (combine?: join with the original); plane: XY|XZ|YZ|construction plane name or id|{origin, normal}|{origin, x_dir, y_dir} (origin coordinates may be length expressions; the mirror follows them, or a construction plane)"),
     CommandSpec::new("solid.hole", "Hole", hole)
         .at("SOLID", "CREATE")
@@ -1542,6 +1546,34 @@ pub(super) fn point_param(s: &Session, p: &Value, key: &str, cmd: &str) -> Resul
     Ok(Some(out))
 }
 
+/// An optional sketch-point pick: `{"sketch": id|name, "point": id}`; stored by reference so the
+/// feature follows the point when the sketch changes. Validated against the evaluated sketch.
+pub(super) fn sketch_point_ref(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Option<solidcraft_doc::SketchPointRef>> {
+    let Some(v) = p.get(key) else { return Ok(None) };
+    let Some(o) = v.as_object() else {
+        return Err(bad(cmd, format!("`{key}` must be an object {{\"sketch\": id|name, \"point\": id}}")));
+    };
+    let key2 = sketch_key(o.get("sketch")).ok_or_else(|| bad(cmd, format!("`{key}.sketch` must be a sketch id or name")))?;
+    let f = s.doc.find_feature(&key2).ok_or_else(|| bad(cmd, format!("no sketch `{key2}`")))?;
+    let sketch = match f.kind {
+        FeatureKind::Sketch { .. } => f.id,
+        _ => return Err(bad(cmd, format!("`{key2}` is not a sketch"))),
+    };
+    let point = o
+        .get("point")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| bad(cmd, format!("`{key}.point` must be a sketch point id")))?;
+    let st = s.model.state();
+    let ss = st.sketch(sketch).ok_or_else(|| bad(cmd, "the sketch is not evaluated"))?;
+    if ss.sketch.resolve_point(&point).is_none() {
+        return Err(bad(cmd, format!("no point `{point}` in the sketch")));
+    }
+    Ok(Some(solidcraft_doc::SketchPointRef { sketch: SketchId(sketch), point }))
+}
+
 /// An axis direction: X|Y|Z or a non-zero `[x, y, z]`; `Z` when it is not given.
 pub(super) fn axis_dir_param(p: &Value, cmd: &str) -> Result<Vec3> {
     match p.get("axis") {
@@ -2794,6 +2826,115 @@ fn pattern_path(s: &mut Session, p: &Value) -> Result<Value> {
     finish_pattern(s, p, features, pattern, bodies)
 }
 
+fn pattern_linear(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.pattern.linear";
+    let (features, bodies) = pattern_sources(s, p, cmd)?;
+    let dir1 = p.get("dir1").and_then(vec3).ok_or_else(|| bad(cmd, "`dir1` must be [x, y, z]"))?;
+    let dir1_curve = dir_curve(s, p, "dir1_curve", cmd)?;
+    let count1 = expr(p, "count1");
+    if let Some(c) = &count1 {
+        check_expr(s, c, Kind::Unitless, cmd, "count1")?;
+    }
+    let spacing1 = req_expr(cmd, p, "spacing1")?;
+    check_expr(s, &spacing1, Kind::Length, cmd, "spacing1")?;
+    let (dir2, dir2_curve) = (p.get("dir2").and_then(vec3), dir_curve(s, p, "dir2_curve", cmd)?);
+    let (count2, spacing2) = (expr(p, "count2"), expr(p, "spacing2"));
+    if dir2.is_some() || dir2_curve.is_some() || count2.is_some() || spacing2.is_some() {
+        if dir2.is_none() && dir2_curve.is_none() {
+            return Err(bad(cmd, "a second direction takes `dir2` or `dir2_curve`, with `count2` and `spacing2`"));
+        }
+        if count2.is_none() || spacing2.is_none() {
+            return Err(bad(cmd, "a second direction takes `count2` and `spacing2`"));
+        }
+    }
+    if let Some(c) = &count2 {
+        check_expr(s, c, Kind::Unitless, cmd, "count2")?;
+    }
+    if let Some(sp) = &spacing2 {
+        check_expr(s, sp, Kind::Length, cmd, "spacing2")?;
+    }
+    let to = sketch_point_ref(s, p, "to", cmd)?;
+    if to.is_some() && count1.is_some() {
+        return Err(bad(cmd, "`count1` and `to` do not go together: the count follows the reference"));
+    }
+    if to.is_none() && count1.is_none() {
+        return Err(bad(cmd, "give `count1`, or `to` for an up-to-reference extent"));
+    }
+    let to_offset = expr(p, "offset");
+    if let Some(o) = &to_offset {
+        check_expr(s, o, Kind::Length, cmd, "offset")?;
+    }
+    let skip = skip_list(p, cmd)?;
+    let op = operation(p, cmd)?;
+    let pattern = solidcraft_doc::PatternKind::Linear {
+        dir1: solidcraft_doc::LinearDir { dir: Dir(dir1), curve: dir1_curve },
+        count1,
+        spacing1,
+        dir2: dir2.map(|d| solidcraft_doc::LinearDir { dir: Dir(d), curve: dir2_curve }),
+        count2,
+        spacing2,
+        alignment: super::alignment_param(p, "alignment", cmd)?,
+        alignment2: super::alignment_param(p, "alignment2", cmd)?,
+        reversed: super::reversed_param(p, "reversed", cmd)?,
+        reversed2: super::reversed_param(p, "reversed2", cmd)?,
+        skip,
+        to,
+        to_offset,
+        operation: op,
+    };
+    finish_pattern(s, p, features, pattern, bodies)
+}
+
+/// An optional direction curve: `{"sketch": id|name, "curve": curve id}`; the direction (and an
+/// up-to-reference anchor) follows it when the sketch changes.
+fn dir_curve(s: &Session, p: &Value, key: &str, cmd: &str) -> Result<Option<solidcraft_doc::LinearDirCurve>> {
+    let Some(v) = p.get(key) else { return Ok(None) };
+    let Some(o) = v.as_object() else {
+        return Err(bad(cmd, format!("`{key}` must be an object {{\"sketch\": id|name, \"curve\": id}}")));
+    };
+    let key2 = sketch_key(o.get("sketch")).ok_or_else(|| bad(cmd, format!("`{key}.sketch` must be a sketch id or name")))?;
+    let f = s.doc.find_feature(&key2).ok_or_else(|| bad(cmd, format!("no sketch `{key2}`")))?;
+    let sketch = match f.kind {
+        FeatureKind::Sketch { .. } => f.id,
+        _ => return Err(bad(cmd, format!("`{key2}` is not a sketch"))),
+    };
+    let curve = o
+        .get("curve")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| bad(cmd, format!("`{key}.curve` must be a curve id")))?;
+    let st = s.model.state();
+    let ss = st.sketch(sketch).ok_or_else(|| bad(cmd, "the sketch is not evaluated"))?;
+    if ss.sketch.curve_index(&curve).is_none() && ss.sketch.wire_index(&curve).is_none() {
+        return Err(bad(cmd, format!("no curve `{curve}` in the sketch")));
+    }
+    Ok(Some(solidcraft_doc::LinearDirCurve { sketch: SketchId(sketch), curve }))
+}
+
+/// The 1-based (i, j) instances a linear pattern does not make.
+fn skip_list(p: &Value, cmd: &str) -> Result<Vec<[usize; 2]>> {
+    let Some(v) = p.get("skip") else { return Ok(Vec::new()) };
+    let Some(a) = v.as_array() else {
+        return Err(bad(cmd, "`skip` must be an array of [i, j] instance numbers"));
+    };
+    if a.len() > 1000 {
+        return Err(bad(cmd, "`skip` lists at most 1000 instances"));
+    }
+    a.iter()
+        .map(|x| {
+            let pair = x.as_array().filter(|v| v.len() == 2).ok_or_else(|| bad(cmd, "`skip` entries must be [i, j]"))?;
+            let mut out = [0; 2];
+            for (slot, v) in out.iter_mut().zip(pair) {
+                let n = v.as_u64().filter(|n| *n >= 1).ok_or_else(|| bad(cmd, "`skip` entries are numbers ≥ 1"))?;
+                *slot = n as usize;
+            }
+            Ok(out)
+        })
+        .collect()
+}
+
 fn mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "solid.mirror";
     let bodies = string_list(cmd, p, "bodies")?;
@@ -3865,6 +4006,8 @@ fn helix_sweep(s: &mut Session, p: &Value) -> Result<Value> {
     let sketch = feature_sketch(s, p, cmd)?;
     let start = point_param(s, p, "start", cmd)?.ok_or_else(|| bad(cmd, "`start` must be a point [x,y,z]"))?;
     let end = point_param(s, p, "end", cmd)?.ok_or_else(|| bad(cmd, "`end` must be a point [x,y,z]"))?;
+    let start_ref = sketch_point_ref(s, p, "start_ref", cmd)?;
+    let end_ref = sketch_point_ref(s, p, "end_ref", cmd)?;
     let angle = req_expr(cmd, p, "angle")?;
     check_expr(s, &angle, Kind::Angle, cmd, "angle")?;
     let eval_point = |pe: &PointExpr, what: &str| -> Result<Vec3> {
@@ -3891,7 +4034,9 @@ fn helix_sweep(s: &mut Session, p: &Value) -> Result<Value> {
             sketch: SketchId(sketch),
             profiles: profiles(p, cmd)?,
             start,
+            start_ref,
             end,
+            end_ref,
             angle,
             operation: operation(p, cmd)?,
             targets: string_list(p, "targets").into_iter().map(BodyName).collect(),

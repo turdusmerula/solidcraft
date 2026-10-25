@@ -39,6 +39,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::Hole { .. } => Some("solid.hole"),
         Kind::PatternRect { .. } => Some("solid.pattern.rectangular"),
         Kind::PatternCirc { .. } => Some("solid.pattern.circular"),
+        Kind::PatternLinear { .. } => Some("solid.pattern.linear"),
         Kind::Revolve { .. } => Some("solid.revolve"),
         Kind::Mirror => Some("solid.mirror"),
         Kind::Loft { .. } => Some("solid.loft"),
@@ -706,6 +707,25 @@ pub(super) fn rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog, ui: 
         Kind::PatternRect { .. } => {
             enter |= pattern_direction_group(app, d, ui, 0);
             enter |= pattern_direction_group(app, d, ui, 1);
+        }
+        Kind::PatternLinear { count, spacing, count2, spacing2, skip, offset, operation } => {
+            enter |= quantity_row(ui, &app.session.doc, "Quantity", count);
+            enter |= expr_row(ui, "Spacing", spacing);
+            enter |= quantity_row(ui, &app.session.doc, "Quantity 2", count2);
+            enter |= expr_row(ui, "Spacing 2", spacing2);
+            form_row(ui, "Skip", |ui| {
+                enter |= ui.text_edit_singleline(skip).changed();
+            });
+            form_row(ui, "Offset", |ui| {
+                enter |= expr_row(ui, "Offset", offset);
+            });
+            form_row(ui, "Operation", |ui| {
+                combo(ui, "ln_op", &OP_LABELS, operation);
+            });
+            if d.inputs.first().is_some_and(|i| i.accept == selection::FEATURES) {
+                feature_pattern_alignment_row(ui, &mut d.extra, 0);
+                feature_pattern_alignment_row(ui, &mut d.extra, 1);
+            }
         }
         Kind::PatternCirc { count, angle } => {
             enter |= quantity_row(ui, &app.session.doc, "Quantity", count);

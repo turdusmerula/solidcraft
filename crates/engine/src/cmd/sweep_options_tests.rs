@@ -278,3 +278,47 @@ fn a_path_turns_a_spline_of_several_pieces_round_whole() {
         assert!((got - want).abs() < 0.04, "{:?}", m.bbox);
     }
 }
+
+/// A helix sweep whose axis ends were picked at sketch points follows the points: moving one
+/// moves the sweep, where the same sweep made from plain coordinates stays where it was.
+#[test]
+fn helix_sweep_axis_follows_picked_sketch_points() {
+    fn build(with_ref: bool) -> (Session, f64, f64) {
+        let mut s = Session::default();
+        run(&mut s, "parameters.add", json!({"name": "ax", "expression": "20 mm"}));
+        // The axis ends on XZ (its y runs down world Z): both spaced from the origin by `ax`.
+        run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Axis"}));
+        run(&mut s, "sketch.point", json!({"point": [20, 0], "id": "base"}));
+        run(&mut s, "sketch.dimension", json!({"entities": ["origin", "base"], "type": "horizontal", "value": "ax"}));
+        run(&mut s, "sketch.dimension", json!({"entities": ["origin", "base"], "type": "vertical", "value": "0"}));
+        run(&mut s, "sketch.point", json!({"point": [20, -30], "id": "top"}));
+        run(&mut s, "sketch.dimension", json!({"entities": ["origin", "top"], "type": "horizontal", "value": "ax"}));
+        run(&mut s, "sketch.dimension", json!({"entities": ["origin", "top"], "type": "vertical", "value": "30"}));
+        run(&mut s, "sketch.finish", json!({}));
+        let axis = s.doc.find_feature("Axis").unwrap().id;
+        // The profile: a circle 20 mm from the axis.
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Section"}));
+        run(&mut s, "sketch.circle.center", json!({"center": [0, 0], "radius": 3}));
+        run(&mut s, "sketch.finish", json!({}));
+        let mut p = json!({"sketch": "Section", "start": [20, 0, 0], "end": [20, 0, 30], "angle": "45 deg", "operation": "new", "body_name": "Bar"});
+        if with_ref {
+            let o = p.as_object_mut().unwrap();
+            o.insert("start_ref".into(), json!({"sketch": axis, "point": "base"}));
+            o.insert("end_ref".into(), json!({"sketch": axis, "point": "top"}));
+        }
+        run(&mut s, "solid.helix_sweep", p);
+        let reach = |s: &Session| measure(s, "Bar").bbox.max.x;
+        let before = reach(&s);
+        run(&mut s, "parameters.change", json!({"name": "ax", "expression": "35 mm"}));
+        (s, before, reach(&s))
+    }
+    let (s, before, after) = build(true);
+    let (_, plain_before, plain_after) = build(false);
+    assert_eq!(plain_before, plain_after, "baked coordinates stay put when the sketch point moves");
+    assert!(after - before > 5.0, "the axis followed the points: {before} {after}");
+    let f = s.doc.features.last().expect("the sweep feature");
+    let FeatureKind::HelixSweep { start_ref, end_ref, .. } = &f.kind else { panic!("{:?}", f.kind) };
+    let sr = start_ref.as_ref().expect("start_ref recorded");
+    assert_eq!((sr.sketch.0, sr.point.as_str()), (s.doc.find_feature("Axis").unwrap().id, "base"));
+    assert_eq!(end_ref.as_ref().map(|r| r.point.as_str()), Some("top"));
+}

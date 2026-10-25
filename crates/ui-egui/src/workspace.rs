@@ -222,7 +222,7 @@ pub const SECTIONS: &[Section] = &[
         tab: "MODEL",
         panel: "ARRANGE",
         promoted: 3,
-        ids: &["solid.move", "solid.mirror", "solid.pattern.rectangular", "solid.align", "solid.pattern.circular", "solid.pattern.path"],
+        ids: &["solid.move", "solid.mirror", "solid.pattern.rectangular", "solid.pattern.linear", "solid.align", "solid.pattern.circular", "solid.pattern.path"],
     },
     Section { tab: "MODEL", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
     // Plane, Axis and Point work out the method from the picks; the methods follow in the menu.
@@ -563,6 +563,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("sketch.pattern.rectangular", "Rectangular"),
     ("sketch.rectangle.two_point", "Rectangle"),
     ("solid.move", "Move / Copy"),
+    ("solid.pattern.linear", "Linear Pattern"),
     ("solid.pattern.rectangular", "Pattern"),
     ("surface.extrude", "Extrude"),
     ("surface.revolve", "Revolve"),

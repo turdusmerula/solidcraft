@@ -2713,6 +2713,27 @@ fn placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>) -> u64
     if let FeatureKind::HelixSweep { sketch, .. } = &f.kind {
         reads.sketch(doc, sketch.0);
     }
+    // Axis endpoints picked at sketch points of another component move through both placements.
+    if let FeatureKind::HelixSweep { start_ref, end_ref, .. } = &f.kind {
+        for r in start_ref.iter().chain(end_ref.iter()) {
+            if doc.feature(r.sketch.0).is_some_and(|s| s.component != f.component) {
+                reads.sketch(doc, r.sketch.0);
+            }
+        }
+    }
+    // A linear pattern's direction curves and up-to point of another component too.
+    if let FeatureKind::Pattern { pattern: crate::PatternKind::Linear { dir1, dir2, to, .. }, .. } = &f.kind {
+        let sketches = [
+            dir1.curve.as_ref().map(|c| c.sketch),
+            dir2.as_ref().and_then(|d| d.curve.as_ref().map(|c| c.sketch)),
+            to.as_ref().map(|t| t.sketch),
+        ];
+        for sk in sketches.into_iter().flatten() {
+            if doc.feature(sk.0).is_some_and(|s| s.component != f.component) {
+                reads.sketch(doc, sk.0);
+            }
+        }
+    }
     // A network through 3D sketch curves reads their points through the components the
     // feature and those sketches are placed in, as a sweep's wired path does.
     if let FeatureKind::SurfaceNetwork { u, v, .. } = &f.kind {
@@ -6172,6 +6193,13 @@ fn single_hole_position(
     Ok(ss.plane.to_world(p.pos))
 }
 
+/// A picked sketch point as it is now: where a feature input that follows the point resolves.
+fn sketch_ref_point(st: &ModelState, r: &crate::SketchPointRef) -> Result<Vec3> {
+    let ss = st.sketch(r.sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {} (it must come earlier in the timeline)", r.sketch)))?;
+    let q = ss.sketch.resolve_point(&r.point).and_then(|i| ss.sketch.point(i)).ok_or_else(|| DocError::Unknown(format!("sketch point `{}`", r.point)))?;
+    Ok(ss.plane.to_world(q))
+}
+
 /// A hole's (#37) or a cylinder's (#6380) reference edges; none for any other feature.
 fn hole_references(f: &Feature) -> &[crate::HoleReference] {
     match &f.kind {
@@ -7526,12 +7554,18 @@ fn feature_tools_with_constructor(
             }
             regions.iter().map(|r| Ok(tool(r, kernel::sweep_with(&ss.plane, r, &segs, &ctl)?))).collect()
         }
-        FeatureKind::HelixSweep { sketch, profiles, start, end, angle, .. } => {
+        FeatureKind::HelixSweep { sketch, profiles, start, end, start_ref, end_ref, angle, .. } => {
             let ss =
                 st.sketch(sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {sketch} (it must come earlier in the timeline)")))?;
             let regions = solidcraft_sketch::merge_regions(&select_profiles(ss, profiles)?);
-            let s0 = point(vals, start)?;
-            let s1 = point(vals, end)?;
+            let s0 = match start_ref {
+                Some(r) => sketch_ref_point(st, r)?,
+                None => point(vals, start)?,
+            };
+            let s1 = match end_ref {
+                Some(r) => sketch_ref_point(st, r)?,
+                None => point(vals, end)?,
+            };
             let axis = s1 - s0;
             let len = axis.len();
             if !(len > 1e-6) {
@@ -8418,6 +8452,49 @@ fn pattern_transforms(doc: &Document, vals: &BTreeMap<String, Value>, st: &Model
                 out.push(m);
             }
         }
+        crate::PatternKind::Linear { dir1, count1, spacing1, dir2, count2, spacing2, alignment, alignment2, reversed, reversed2, skip, to, to_offset, .. } => {
+            let (anchor1, d1) = linear_dir(doc, st, component, dir1)?;
+            let s1 = val(vals, spacing1, Kind::Length)?;
+            let n1 = match to {
+                Some(to) => {
+                    if !(s1 > 0.0) {
+                        return Err(DocError::Invalid("linear pattern: up to reference needs a positive spacing".into()));
+                    }
+                    let offset = to_offset.as_ref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
+                    let d = (sketch_ref_point(st, to)? - anchor1).dot(d1) - offset;
+                    let n = (d / s1).floor() as i64 + 1;
+                    if n < 1 {
+                        return Err(DocError::Invalid("linear pattern: the reference point is not ahead of the direction anchor".into()));
+                    }
+                    if n > MAX_INSTANCES as i64 {
+                        return Err(DocError::Invalid(format!("pattern count must be 1…{MAX_INSTANCES}")));
+                    }
+                    n as usize
+                }
+                None => match count1 {
+                    Some(c) => count(c)?,
+                    None => return Err(DocError::Invalid("linear pattern: give `count1`, or `to` for an up-to-reference extent".into())),
+                },
+            };
+            let (n2, s2, d2) = match (dir2, count2, spacing2) {
+                (Some(ld), Some(c), Some(sp)) => {
+                    let (_, d2) = linear_dir(doc, st, component, ld)?;
+                    (count(c)?, val(vals, sp, Kind::Length)?, d2)
+                }
+                _ => (1, 0.0, Vec3::Y),
+            };
+            if n1 * n2 > MAX_INSTANCES {
+                return Err(DocError::Invalid("too many pattern instances".into()));
+            }
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    if (i == 0 && j == 0) || skip.iter().any(|s| *s == [i + 1, j + 1]) {
+                        continue;
+                    }
+                    out.push(translation(d1 * (s1 * alignment.multiplier(i, *reversed)) + d2 * (s2 * alignment2.multiplier(j, *reversed2))));
+                }
+            }
+        }
         crate::PatternKind::Circular { origin, axis, count: c, angle, alignment, reversed, axis_ref, axis_feature } => {
             // On an edge or round face: about it as it is now; on a construction axis: where it is;
             // else through its origin, whose expressions follow the parameters (#10852).
@@ -8449,6 +8526,20 @@ fn pattern_transforms(doc: &Document, vals: &BTreeMap<String, Value>, st: &Model
         }
     }
     Ok(out)
+}
+
+/// A linear pattern direction as (anchor, unit direction): from its sketch curve, followed when
+/// the sketch changes, else the fixed direction it was given, anchored at the origin.
+fn linear_dir(doc: &Document, st: &ModelState, component: u64, ld: &crate::LinearDir) -> Result<(Vec3, Vec3)> {
+    let Some(c) = &ld.curve else {
+        return ld.dir.0.normalized().map(|d| (Vec3::ZERO, d)).ok_or_else(|| DocError::Invalid("pattern direction".into()));
+    };
+    let ps = st.sketch(c.sketch.0).ok_or_else(|| DocError::Unknown(format!("sketch {} (it must come earlier in the timeline)", c.sketch)))?;
+    let mapped = path_in_frame(doc, ps, component)?;
+    let segs = path_segments(mapped.as_ref(), std::slice::from_ref(&c.curve), Vec3::new(f64::NAN, f64::NAN, f64::NAN))?;
+    let (p0, t0) = path_at(&segs, 0.0);
+    let d = t0.normalized().ok_or_else(|| DocError::Invalid("the direction curve has no direction".into()))?;
+    Ok((p0, d))
 }
 
 fn seg_len(s: &kernel::PathSeg) -> f64 {
@@ -9973,6 +10064,42 @@ fn eval_feature(
             let mats = pattern_transforms(doc, vals, st, f.component, pattern)?;
             if bodies.is_empty() {
                 return replay(doc, vals, f, st, features, &mats, warning);
+            }
+            // A linear pattern's operation combines each copy into its source body, as a mirror
+            // with Combine joins the copy; other patterns always make separate bodies.
+            let bool_op = match pattern {
+                crate::PatternKind::Linear { operation: crate::Operation::Join, .. } => Some(kernel::BoolOp::Union),
+                crate::PatternKind::Linear { operation: crate::Operation::Cut, .. } => Some(kernel::BoolOp::Cut),
+                crate::PatternKind::Linear { operation: crate::Operation::Intersect, .. } => Some(kernel::BoolOp::Intersect),
+                _ => None,
+            };
+            if let Some(bool_op) = bool_op {
+                let mut output = 0;
+                for n in bodies {
+                    let i = st.bodies.iter().position(|b| &b.name == n).ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
+                    let mb = st.bodies.get(i).cloned().ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
+                    let mut current = mb.traced();
+                    for (k, m) in mats.iter().enumerate() {
+                        let copy = moved_copy(&mb, kernel::transform_matrix(&mb.body, *m)?, k + 1);
+                        let combined = kernel::boolean(&current.body, &copy.body, bool_op)?
+                            .ok_or_else(|| DocError::Invalid("the pattern operation produced nothing".into()))?;
+                        current = Traced::step(combined, &[&current, &copy]);
+                    }
+                    let pieces = current.body.lumps()?;
+                    let lineages = crate::lineage::Lineage::lumps(&current.body, current.lineage.as_ref(), &pieces);
+                    for (k, (piece, lineage)) in pieces.into_iter().zip(lineages).enumerate() {
+                        if k == 0 {
+                            if let Some(slot) = st.bodies.get_mut(i) {
+                                *slot = ModelBody::new(mb.name.clone(), piece, mb.feature).with_lineage(lineage);
+                            }
+                        } else {
+                            let name = pattern_copy_name(st, f, output, &mb.name);
+                            st.bodies.push(ModelBody::new(name, piece, f.id).with_lineage(lineage));
+                            output += 1;
+                        }
+                    }
+                }
+                return Ok(());
             }
             // Bodies: each copy is a new body named after its source.
             let here = doc.component_transform(f.component);

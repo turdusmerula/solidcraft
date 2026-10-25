@@ -333,6 +333,17 @@ crate::dialog_descriptor::dialog_descriptors! {
                 count: String,
                 spacing: String,
             },
+            /// Linear pattern of bodies: directions that follow sketch lines, instances to skip,
+            /// an up-to-reference extent and an operation for the copies.
+            PatternLinear {
+                count: String,
+                spacing: String,
+                count2: String,
+                spacing2: String,
+                skip: String,
+                offset: String,
+                operation: usize,
+            },
             /// Physical material (and with it the appearance) of bodies.
             Material {
                 index: usize,
@@ -1026,6 +1037,23 @@ impl Dialog {
                 Kind::PathPattern { count: "4".into(), spacing: length_default(s, "20") },
                 vec![SelInput::new("Objects", BODIES, true), SelInput::new("Path", CURVES, true)],
             ),
+            "solid.pattern.linear" => Dialog::new(
+                Kind::PatternLinear {
+                    count: "3".into(),
+                    spacing: "20 mm".into(),
+                    count2: "1".into(),
+                    spacing2: "20 mm".into(),
+                    skip: String::new(),
+                    offset: "0 mm".into(),
+                    operation: 0,
+                },
+                vec![
+                    SelInput::new("Objects", BODIES, true),
+                    SelInput::new("Direction", AXES | EDGES | CURVES, false),
+                    SelInput::new("Direction 2", AXES | EDGES | CURVES, false),
+                    SelInput::new("Up to", selection::POINTS, false),
+                ],
+            ),
             "mesh.convert" => Dialog::new(
                 Kind::MeshConvert { tolerance: crate::length_input::model(&s.doc, 0.05) },
                 vec![SelInput::new("Mesh body", BODIES, false)],
@@ -1492,6 +1520,7 @@ impl Dialog {
                 | Kind::Align { .. }
                 | Kind::Remove
                 | Kind::PathPattern { .. }
+                | Kind::PatternLinear { .. }
                 | Kind::Pipe { .. }
                 | Kind::Stock { .. }
                 | Kind::Scale { .. }
@@ -1556,6 +1585,7 @@ impl Dialog {
                 },
             },
             Kind::PatternRect { spacing, .. } => ("Spacing", ValueKind::Length, spacing),
+            Kind::PatternLinear { spacing, .. } => ("Spacing", ValueKind::Length, spacing),
             Kind::PatternCirc { angle, .. } => ("Angle", ValueKind::Angle, angle),
             Kind::Section { offset, .. } => ("Distance", ValueKind::Length, offset),
             Kind::OffsetPlane { .. } if through_point => return None,
@@ -2878,6 +2908,7 @@ fn title(k: &Kind) -> &'static str {
         Kind::Section { .. } => "SECTION ANALYSIS",
         Kind::PatternRect { .. } => "RECTANGULAR PATTERN",
         Kind::PatternCirc { .. } => "CIRCULAR PATTERN",
+        Kind::PatternLinear { .. } => "LINEAR PATTERN",
         Kind::Loft { .. } => "LOFT",
         Kind::Sweep { .. } => "SWEEP",
         Kind::HelixSweep { .. } => "HELIX SWEEP",
@@ -3033,7 +3064,7 @@ const SKETCH_NOT_OBJECT: &str =
     "Pick bodies or features: a sketch is neither. Repeat its curves with the sketch's own Pattern or Mirror, or extrude it first.";
 
 fn is_pattern(k: &Kind) -> bool {
-    matches!(k, Kind::PatternRect { .. } | Kind::PatternCirc { .. } | Kind::PathPattern { .. } | Kind::Mirror)
+    matches!(k, Kind::PatternRect { .. } | Kind::PatternCirc { .. } | Kind::PathPattern { .. } | Kind::PatternLinear { .. } | Kind::Mirror)
 }
 
 /// The Object Type row of a pattern: bodies (picked in the view) or features (picked in the
@@ -3092,11 +3123,12 @@ fn placement_row(d: &mut Dialog, ui: &mut egui::Ui, app: &SolveApp) {
         Kind::PatternRect { .. } => Some(0),
         Kind::PatternCirc { .. } => Some(1),
         Kind::PathPattern { .. } => Some(2),
+        Kind::PatternLinear { .. } => Some(3),
         _ => None,
     };
     if let Some(cur) = current {
         let mut ty = cur;
-        choice_row(ui, "Type", "pat_type", &mut ty, &["Rectangular", "Circular", "Path"]);
+        choice_row(ui, "Type", "pat_type", &mut ty, &["Rectangular", "Circular", "Path", "Linear"]);
         if ty != cur {
             // Same objects, the new pattern's other inputs.
             let objects = d.inputs.first().map(|i| i.items.clone()).unwrap_or_default();
@@ -3118,9 +3150,26 @@ fn placement_row(d: &mut Dialog, ui: &mut egui::Ui, app: &SolveApp) {
                     Kind::PatternCirc { count: "6".into(), angle: "360 deg".into() },
                     vec![SelInput::new("Objects", BODIES, true), SelInput::new("Axis", AXIS_PICKS, false)],
                 ),
-                _ => (
+                2 => (
                     Kind::PathPattern { count: "4".into(), spacing: length_default(session, "20") },
                     vec![SelInput::new("Objects", BODIES, true), SelInput::new("Path", CURVES, true)],
+                ),
+                _ => (
+                    Kind::PatternLinear {
+                        count: "3".into(),
+                        spacing: "20 mm".into(),
+                        count2: "1".into(),
+                        spacing2: "20 mm".into(),
+                        skip: String::new(),
+                        offset: "0 mm".into(),
+                        operation: 0,
+                    },
+                    vec![
+                        SelInput::new("Objects", BODIES, true),
+                        SelInput::new("Direction", AXES | EDGES | CURVES, false),
+                        SelInput::new("Direction 2", AXES | EDGES | CURVES, false),
+                        SelInput::new("Up to", selection::POINTS, false),
+                    ],
                 ),
             };
             let accept = d.inputs.first().map(|i| i.accept).unwrap_or(BODIES);
@@ -3314,6 +3363,8 @@ fn stored_input_reference_key(d: &Dialog, index: usize) -> Option<&'static str> 
     match (&d.kind, index) {
         (Kind::PatternRect { .. }, 1) => Some("dir1"),
         (Kind::PatternRect { .. }, 2) => Some("dir2"),
+        (Kind::PatternLinear { .. }, 1) => Some("dir1"),
+        (Kind::PatternLinear { .. }, 2) => Some("dir2"),
         (Kind::PatternCirc { .. }, 1) => Some("axis"),
         _ => None,
     }
@@ -6020,10 +6071,23 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             let picked = |i: usize, label: &str| {
                 sels(d, i).first().and_then(|s| sel_world_point(app, s)).ok_or_else(|| format!("select a {label} point (a vertex or a sketch point)"))
             };
-            (
-                "solid.helix_sweep",
-                json!({"sketch": sketch, "profiles": idx, "start": pt(picked(1, "start")?), "end": pt(picked(2, "end")?), "angle": angle, "operation": OPS.get(*operation).copied().unwrap_or("new")}),
-            )
+            // A sketch-point pick is stored by reference too, so the sweep follows the point.
+            let point_ref = |i: usize| -> Option<Value> {
+                let Sel::SketchPoint { id } = sels(d, i).first()? else { return None };
+                let (sk, pid) = match id.split_once(':') {
+                    Some((k, p)) => (k.to_string(), p.to_string()),
+                    None => (app.session.active_sketch?.to_string(), id.clone()),
+                };
+                Some(json!({"sketch": sk, "point": pid}))
+            };
+            let mut p = json!({"sketch": sketch, "profiles": idx, "start": pt(picked(1, "start")?), "end": pt(picked(2, "end")?), "angle": angle, "operation": OPS.get(*operation).copied().unwrap_or("new")});
+            if let Some(r) = point_ref(1) {
+                p["start_ref"] = r;
+            }
+            if let Some(r) = point_ref(2) {
+                p["end_ref"] = r;
+            }
+            ("solid.helix_sweep", p)
         }
         Kind::OffsetPlane { .. } => {
             need(0, "a plane")?;
@@ -6242,6 +6306,63 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             p[if d.extra.contains_key("distance") { "distance" } else { "spacing" }] = json!(spacing);
             pattern_objects(s, sels(d, 0), &mut p);
             ("solid.pattern.path", p)
+        }
+        Kind::PatternLinear { count, spacing, count2, spacing2, skip, offset, operation } => {
+            need(0, "objects")?;
+            let mut p = json!({"spacing1": spacing});
+            pattern_objects(s, sels(d, 0), &mut p);
+            // A direction: a picked axis/edge/line, kept as a curve reference when it is a sketch
+            // line, so the pattern follows it; otherwise its direction vector only.
+            let mut dirn = |i: usize, key: &str, curve_key: &str| -> Result<(), String> {
+                let kept = d.extra.get(key).and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok()).map(|a| Vec3::new(a[0], a[1], a[2]));
+                match sels(d, i).first() {
+                    Some(x) => {
+                        let (_, dv) = axis_of(app, x).ok_or("the direction must be an axis, a sketch line or a straight edge")?;
+                        p[key] = pt(dv);
+                        if let Some((sk, cid)) = sketch_curve_of(app, x) {
+                            p[curve_key] = json!({"sketch": sk, "curve": cid});
+                        }
+                        Ok(())
+                    }
+                    None if kept.is_some() => {
+                        p[key] = pt(kept.unwrap_or(Vec3::X));
+                        Ok(())
+                    }
+                    None => Err("select a direction (an axis, a sketch line or a straight edge) first".into()),
+                }
+            };
+            dirn(1, "dir1", "dir1_curve")?;
+            let has2 = sels(d, 2).first().is_some() || d.extra.contains_key("dir2") || d.extra.contains_key("dir2_curve");
+            if has2 {
+                dirn(2, "dir2", "dir2_curve")?;
+                p["count2"] = json!(count2);
+                p["spacing2"] = json!(spacing2);
+            }
+            // Up to reference: a picked sketch point; the count is computed from it, so no count1.
+            match sels(d, 3).first() {
+                Some(Sel::SketchPoint { id }) => {
+                    let (sk, pid) = match id.split_once(':') {
+                        Some((k, q)) => (k.to_string(), q.to_string()),
+                        None => (app.session.active_sketch.ok_or("the reference point is not in a sketch")?.to_string(), id.clone()),
+                    };
+                    p["to"] = json!({"sketch": sk, "point": pid});
+                    p["offset"] = json!(offset);
+                }
+                Some(_) => return Err("the up-to reference must be a sketch point".into()),
+                None => p["count1"] = json!(count),
+            }
+            if !skip.trim().is_empty() {
+                let mut list = Vec::new();
+                for part in skip.split(';') {
+                    let (a, b) = part.trim().split_once(',').ok_or("skip instances as i,j; i,j")?;
+                    let i: usize = a.trim().parse().map_err(|_| "skip instances as i,j; i,j".to_string())?;
+                    let j: usize = b.trim().parse().map_err(|_| "skip instances as i,j; i,j".to_string())?;
+                    list.push([i, j]);
+                }
+                p["skip"] = json!(list);
+            }
+            p["operation"] = json!(OPS.get(*operation).copied().unwrap_or("new"));
+            ("solid.pattern.linear", p)
         }
         Kind::Pipe { wall, .. } => {
             need(0, "the path")?;
@@ -8053,6 +8174,50 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                     }
                     d
                 }
+                PatternKind::Linear { dir1, count1, spacing1, dir2, count2, spacing2, alignment, alignment2, reversed, reversed2, skip, to, to_offset, operation } => {
+                    let mut d = start("solid.pattern.linear")?;
+                    d.extra.insert("alignment".into(), json!(alignment));
+                    d.extra.insert("alignment2".into(), json!(alignment2));
+                    d.extra.insert("reversed".into(), json!(reversed));
+                    d.extra.insert("reversed2".into(), json!(reversed2));
+                    d.kind = Kind::PatternLinear {
+                        count: count1.as_deref().map(str::to_string).unwrap_or_else(|| "3".into()),
+                        spacing: spacing1.to_string(),
+                        count2: count2.as_deref().map(str::to_string).unwrap_or_else(|| "1".into()),
+                        spacing2: spacing2.as_deref().map(str::to_string).unwrap_or_else(|| "20 mm".into()),
+                        skip: skip.iter().map(|s| format!("{},{}", s[0], s[1])).collect::<Vec<_>>().join("; "),
+                        offset: to_offset.as_deref().map(str::to_string).unwrap_or_else(|| "0 mm".into()),
+                        operation: op_index(operation),
+                    };
+                    // Directions: a curve reference restores as that curve; a fixed direction as an
+                    // origin axis or its stored vector.
+                    for (i, ld, key) in [(1usize, Some(dir1), "dir1"), (2, dir2.as_ref(), "dir2")] {
+                        let Some(ld) = ld else { continue };
+                        match &ld.curve {
+                            Some(c) => {
+                                if let Some(inp) = d.inputs.get_mut(i) {
+                                    inp.items = vec![Sel::SketchCurve { id: format!("{}:{}", c.sketch.0, c.curve) }];
+                                }
+                            }
+                            None => match world_axis(ld.dir.0) {
+                                Some(name) => {
+                                    if let Some(inp) = d.inputs.get_mut(i) {
+                                        inp.items = vec![Sel::Axis { name }];
+                                    }
+                                }
+                                None => {
+                                    d.extra.insert(key.into(), pt3(ld.dir.0));
+                                }
+                            },
+                        }
+                    }
+                    if let Some(to) = to {
+                        if let Some(inp) = d.inputs.get_mut(3) {
+                            inp.items = vec![Sel::SketchPoint { id: format!("{}:{}", to.sketch.0, to.point) }];
+                        }
+                    }
+                    d
+                }
             };
             // Replay references stay features, including features that created a body.
             let as_features = !features.is_empty();
@@ -8131,7 +8296,7 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
             }
             d
         }
-        FeatureKind::HelixSweep { sketch, profiles, start: hs_start, end: hs_end, angle, operation, targets } => {
+        FeatureKind::HelixSweep { sketch, profiles, start: hs_start, end: hs_end, start_ref, end_ref, angle, operation, targets } => {
             let mut d = start("solid.helix_sweep")?;
             d.kind = Kind::HelixSweep { angle: angle.to_string(), operation: op_index(operation) };
             let frame = feature_frame(s, f.component);
@@ -8143,9 +8308,14 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                 let c = |e: &solidcraft_engine::doc::Expr| s.doc.eval(e, ValueKind::Length).unwrap_or(0.0);
                 solidcraft_engine::geom::Vec3::new(c(&pe[0]), c(&pe[1]), c(&pe[2]))
             };
-            for (i, at) in [(1, hs_start), (2, hs_end)] {
+            for (i, (pe, r)) in [(1, (hs_start, start_ref)), (2, (hs_end, end_ref))] {
                 if let Some(inp) = d.inputs.get_mut(i) {
-                    inp.items = vec![Sel::Vertex { body: String::new(), point: solidcraft_engine::doc::apply_point(&frame, world(at)) }];
+                    // A sketch-point pick restores as that point (keeping the reference); any
+                    // other pick restores where it was, from the stored coordinates.
+                    inp.items = match r {
+                        Some(r) => vec![Sel::SketchPoint { id: format!("{}:{}", r.sketch.0, r.point) }],
+                        None => vec![Sel::Vertex { body: String::new(), point: solidcraft_engine::doc::apply_point(&frame, world(pe)) }],
+                    };
                 }
             }
             if !targets.is_empty() {

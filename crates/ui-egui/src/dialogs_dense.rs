@@ -347,6 +347,185 @@ fn fillet_type(extra: &serde_json::Map<String, Value>) -> usize {
     if value == "g2" { 3 } else { FILLET_TYPES.iter().position(|(_, key)| *key == value).unwrap_or(0) }
 }
 
+/// One direction's extent mode row: what decides its count — a fixed number of instances,
+/// up to a reference, symmetric (or none, for direction 2). It comes before the direction's
+/// other rows; for direction 2 `None` leaves only this row.
+fn extent_mode_row(ui: &mut egui::Ui, dir: usize, mode: &mut usize, modes: &[&str]) {
+    form_row(ui, if dir == 1 { "Extent" } else { "Extent 2" }, |ui| {
+        combo(ui, &format!("ln_up{dir}"), modes, mode);
+    });
+}
+
+/// One direction's value rows for its extent mode: one quantity — editable as a number, or
+/// read-only showing the count the mode calculates (the reference's, or 2 * direction 1's
+/// count - 1 for symmetric) — and the offset with an up-to reference.
+fn extent_value_rows(
+    app: &SolveApp,
+    inputs: &[SelInput],
+    extra: &mut serde_json::Map<String, Value>,
+    ui: &mut egui::Ui,
+    dir: usize,
+    count: &mut String,
+    offset: &mut String,
+    mode: usize,
+    modes: &[&str],
+    slot: usize,
+    features: bool,
+    symmetric_count: Option<usize>,
+    spacing: &str,
+) -> bool {
+    let mut enter = false;
+    match modes.get(mode).copied().unwrap_or("None") {
+        "Number of instances" => {
+            enter |= quantity_row(ui, &app.session.doc, if dir == 1 { "Quantity" } else { "Quantity 2" }, count);
+        }
+        "Up to reference" => {
+            // The count the reference calculates: shown, not editable.
+            let shown = pattern_count(app, inputs, extra, dir == 2, spacing, offset, slot).map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+            form_row(ui, if dir == 1 { "Quantity" } else { "Quantity 2" }, |ui| {
+                let mut text = shown;
+                ui.add_enabled(false, egui::TextEdit::singleline(&mut text));
+            });
+            form_row(ui, if dir == 1 { "Offset" } else { "Offset 2" }, |ui| {
+                enter |= expr_row(ui, "Offset", offset);
+            });
+        }
+        "Symmetric" => {
+            // Symmetric mirrors direction 1 about the original: 2 * its count - 1 slots.
+            let shown = symmetric_count.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+            form_row(ui, "Quantity 2", |ui| {
+                let mut text = shown;
+                ui.add_enabled(false, egui::TextEdit::singleline(&mut text));
+            });
+        }
+        _ => {}
+    }
+    if features && matches!(modes.get(mode).copied().unwrap_or("None"), "Number of instances" | "Up to reference") {
+        feature_pattern_alignment_row(ui, extra, dir - 1);
+    }
+    enter
+}
+
+/// The linear pattern dialog's rows: after the object type, the objects, the spacing both
+/// directions share and the skip. Then direction 1 (mandatory): its extent mode before its
+/// direction pick, then one quantity. Then direction 2 (optional): its extent mode alone when
+/// None — nothing else of direction 2 shows — else its direction pick and quantity. The
+/// operation comes last.
+fn linear_pattern_rows(app: &mut SolveApp, d: &mut Dialog, ui: &mut egui::Ui) -> bool {
+    let mut enter = false;
+    let features = d.inputs.first().is_some_and(|i| i.accept == selection::FEATURES);
+    input_rows_range(d, ui, &app.session, 0..1);
+    if let Kind::PatternLinear { spacing, skip, .. } = &mut d.kind {
+        enter |= expr_row(ui, "Spacing", spacing);
+        form_row(ui, "Skip", |ui| {
+            enter |= ui.text_edit_singleline(skip).changed();
+        });
+    }
+    // Direction 1 (mandatory): extent mode first, then the direction pick, then its quantity.
+    let mut up1 = false;
+    if let Kind::PatternLinear { up_to1, .. } = &mut d.kind {
+        let mut m1 = usize::from(*up_to1);
+        extent_mode_row(ui, 1, &mut m1, &["Number of instances", "Up to reference"]);
+        *up_to1 = m1 == 1;
+        up1 = *up_to1;
+    }
+    input_rows_range(d, ui, &app.session, 1..2);
+    if let Kind::PatternLinear { spacing, count, offset, up_to1, .. } = &mut d.kind {
+        enter |= extent_value_rows(
+            app,
+            &d.inputs,
+            &mut d.extra,
+            ui,
+            1,
+            count,
+            offset,
+            usize::from(*up_to1),
+            &["Number of instances", "Up to reference"],
+            2,
+            features,
+            None,
+            spacing,
+        );
+    }
+    if up1 {
+        input_rows_range(d, ui, &app.session, 2..3);
+    }
+    // Direction 2 (optional, always the opposite way): `None` leaves only its extent mode —
+    // no other row shows.
+    const MODES2: [&str; 4] = ["None", "Number of instances", "Up to reference", "Symmetric"];
+    let mut mode2v = 0;
+    if let Kind::PatternLinear { mode2, .. } = &mut d.kind {
+        extent_mode_row(ui, 2, mode2, &MODES2);
+        mode2v = *mode2;
+    }
+    if mode2v > 0 {
+        if let Kind::PatternLinear { spacing, count2, offset2, mode2, .. } = &mut d.kind {
+            // Symmetric's count is direction 1's: 2 * its count - 1 slots the opposite way.
+            let symmetric = (*mode2 == 3).then(|| pattern_count(app, &d.inputs, &d.extra, false, spacing, "", 2)).flatten().map(|n| 2 * n - 1);
+            enter |= extent_value_rows(app, &d.inputs, &mut d.extra, ui, 2, count2, offset2, *mode2, &MODES2, 3, features, symmetric, spacing);
+        }
+        if mode2v == 2 {
+            input_rows_range(d, ui, &app.session, 3..4);
+        }
+    }
+    if let Kind::PatternLinear { operation, .. } = &mut d.kind {
+        form_row(ui, "Operation", |ui| {
+            combo(ui, "ln_op", &OP_LABELS, operation);
+        });
+    }
+    enter
+}
+
+/// The count a direction's up-to reference calculates for the dialog's current picks.
+fn pattern_count(
+    app: &SolveApp,
+    inputs: &[SelInput],
+    extra: &serde_json::Map<String, Value>,
+    opposite: bool,
+    spacing: &str,
+    offset: &str,
+    slot: usize,
+) -> Option<usize> {
+    let ld = crate::dialogs::pattern_dir_pick_inputs(app, inputs, extra, 1, "dir1")?;
+    let objects = inputs.first()?;
+    let body_names: Vec<String> = objects
+        .items
+        .iter()
+        .filter_map(|s| match s {
+            Sel::Body { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let feature_names: Vec<String> = objects
+        .items
+        .iter()
+        .filter_map(|s| match s {
+            Sel::Feature { id } => app.session.doc.feature(*id).map(|f| f.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let st = app.session.world_state();
+    let seed = solidcraft_engine::doc::pattern_seed_center(&app.session.doc, &st, &feature_names, &body_names);
+    let (to, to_edge, to_face) = crate::dialogs::pattern_up_to_pick_inputs(app, inputs, slot);
+    let spacing = solidcraft_engine::doc::Expr::new(spacing);
+    let offset = solidcraft_engine::doc::Expr::new(offset);
+    solidcraft_engine::doc::linear_direction_count(
+        &app.session.doc,
+        &st,
+        0,
+        &ld,
+        seed,
+        opposite,
+        None,
+        &spacing,
+        to.as_ref(),
+        to_edge,
+        to_face,
+        Some(&offset),
+    )
+    .ok()
+}
+
 /// Defaults are introduced only for an explicit new type choice, never for a no-op edit.
 fn choose_fillet_type(extra: &mut serde_json::Map<String, Value>, index: usize, radius: &str) {
     let Some((_, key)) = FILLET_TYPES.get(index) else { return };
@@ -416,7 +595,11 @@ pub(super) fn rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog, ui: 
         ui_kit::text(ui, &hint, ui_kit::Text::Hint("auto"));
     }
     placement_row(d, ui, app);
-    if crate::hole_refs::takes(d) {
+    if matches!(&d.kind, Kind::PatternLinear { .. }) {
+        // Its selection rows interleave with the form rows: each direction's pick stays in
+        // its own group.
+        enter |= linear_pattern_rows(app, d, ui);
+    } else if crate::hole_refs::takes(d) {
         // Each reference edge with its distance (#37, #6380).
         enter |= crate::hole_refs::input_rows(d, ui, &app.session, app.preferences.origin_plane_names, app.preferences.length_decimals);
     } else if matches!(d.kind, Kind::PatternRect { .. }) {
@@ -708,24 +891,9 @@ pub(super) fn rows(app: &mut SolveApp, ctx: &egui::Context, d: &mut Dialog, ui: 
             enter |= pattern_direction_group(app, d, ui, 0);
             enter |= pattern_direction_group(app, d, ui, 1);
         }
-        Kind::PatternLinear { count, spacing, count2, spacing2, skip, offset, operation } => {
-            enter |= quantity_row(ui, &app.session.doc, "Quantity", count);
-            enter |= expr_row(ui, "Spacing", spacing);
-            enter |= quantity_row(ui, &app.session.doc, "Quantity 2", count2);
-            enter |= expr_row(ui, "Spacing 2", spacing2);
-            form_row(ui, "Skip", |ui| {
-                enter |= ui.text_edit_singleline(skip).changed();
-            });
-            form_row(ui, "Offset", |ui| {
-                enter |= expr_row(ui, "Offset", offset);
-            });
-            form_row(ui, "Operation", |ui| {
-                combo(ui, "ln_op", &OP_LABELS, operation);
-            });
-            if d.inputs.first().is_some_and(|i| i.accept == selection::FEATURES) {
-                feature_pattern_alignment_row(ui, &mut d.extra, 0);
-                feature_pattern_alignment_row(ui, &mut d.extra, 1);
-            }
+        Kind::PatternLinear { .. } => {
+            // Laid out by linear_pattern_rows: each direction's selection and extent rows
+            // stay in one group.
         }
         Kind::PatternCirc { count, angle } => {
             enter |= quantity_row(ui, &app.session.doc, "Quantity", count);

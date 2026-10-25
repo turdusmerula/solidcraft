@@ -2875,14 +2875,12 @@ pub enum PatternKind {
         count1: Option<Expr>,
         #[walk(length = "Spacing")]
         spacing1: Expr,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        dir2: Option<LinearDir>,
+        /// Direction 2 is always the opposite of direction 1: instances run the other way. Its
+        /// extent is its count `count2`, an up-to reference (`to2`… measured along `-dir1`), or
+        /// `symmetric2`; no direction is stored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(unitless = "Quantity 2")]
         count2: Option<Expr>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[walk(length = "Spacing 2")]
-        spacing2: Option<Expr>,
         #[serde(default, skip_serializing_if = "default_pattern_alignment")]
         alignment: solidcraft_sketch::PatternAlignment,
         #[serde(default, skip_serializing_if = "default_pattern_alignment")]
@@ -2899,9 +2897,37 @@ pub enum PatternKind {
         /// given then).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<SketchPointRef>,
+        /// Up to reference, an edge: a point on the edge of a body; the count follows the
+        /// edge's extreme along direction 1 (one of `to`, `to_edge`, `to_face`, not `count1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_edge: Option<Position>,
+        /// Up to reference, a face: a point on the face of a body; the count follows the
+        /// face's extreme along direction 1 (one of `to`, `to_edge`, `to_face`, not `count1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_face: Option<FacePick>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(length = "Offset")]
         to_offset: Option<Expr>,
+        /// Direction 2's up-to reference, a sketch point (`count2` is not given then): as many
+        /// instances at `spacing2` as fit between the direction's anchor and this point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to2: Option<SketchPointRef>,
+        /// Direction 2's up-to reference, an edge: a point on the edge of a body; the count
+        /// follows the edge's extreme along direction 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_edge2: Option<Position>,
+        /// Direction 2's up-to reference, a face: a point on the face of a body; the count
+        /// follows the face's extreme along direction 2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_face2: Option<FacePick>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Offset 2")]
+        to_offset2: Option<Expr>,
+        /// Direction 2 mirrors direction 1 about the original: `2 * count1 - 1` slots along
+        /// `-dir1` (the original in the middle) at the shared `spacing1`. No `count2` or
+        /// reference is given then.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        symmetric2: bool,
         /// What body copies do: separate bodies (the default), or each combined into its source
         /// body.
         #[serde(default)]

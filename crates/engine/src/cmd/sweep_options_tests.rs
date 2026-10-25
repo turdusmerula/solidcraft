@@ -310,7 +310,8 @@ fn helix_sweep_axis_follows_picked_sketch_points() {
         let reach = |s: &Session| measure(s, "Bar").bbox.max.x;
         let before = reach(&s);
         run(&mut s, "parameters.change", json!({"name": "ax", "expression": "35 mm"}));
-        (s, before, reach(&s))
+        let after = reach(&s);
+        (s, before, after)
     }
     let (s, before, after) = build(true);
     let (_, plain_before, plain_after) = build(false);
@@ -321,4 +322,40 @@ fn helix_sweep_axis_follows_picked_sketch_points() {
     let sr = start_ref.as_ref().expect("start_ref recorded");
     assert_eq!((sr.sketch.0, sr.point.as_str()), (s.doc.find_feature("Axis").unwrap().id, "base"));
     assert_eq!(end_ref.as_ref().map(|r| r.point.as_str()), Some("top"));
+}
+
+/// A circle with a point on it (as for a dimension's attachment) chains into a one-segment
+/// profile loop: the circle is cut at exactly that point. The helix sweep of it must not die
+/// on the same-vertex edge that loop builds (crash report 20261025-160956, recovered as
+/// "kernel internal error: HelixSweep1: Two same vertices cannot construct an edge").
+#[test]
+fn helix_sweep_of_a_circle_cut_at_one_point() {
+    let mut s = Session::default();
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "GrooveSection"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [60, 10.40625], "radius": 1.74625, "id": "c"}));
+    run(&mut s, "sketch.point", json!({"point": [60.453216714787736, 8.719838522353747], "id": "p"}));
+    run(&mut s, "sketch.constraint.coincident", json!({"a": "p", "b": "c"}));
+    // The axis endpoints and the spokes from the circle's centre, as drawn in the crashing
+    // design: sketch 46 of crash report 20261025-160956.
+    run(&mut s, "sketch.point", json!({"point": [60, 0], "id": "base"}));
+    run(&mut s, "sketch.point", json!({"point": [65, 0], "id": "tip"}));
+    run(&mut s, "sketch.line", json!({"points": [[60, 10.40625], [60, 0]], "ids": ["spoke"]}));
+    run(&mut s, "sketch.line", json!({"points": [[60, 0], [65, 0]], "ids": ["axis"]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let sketch = s.doc.find_feature("GrooveSection").unwrap().id;
+    run(
+        &mut s,
+        "solid.helix_sweep",
+        json!({
+            "sketch": sketch, "profiles": [0],
+            "start": [60, 0, 0], "end": [65, 0, 0],
+            "start_ref": {"sketch": sketch, "point": "base"}, "end_ref": {"sketch": sketch, "point": "tip"},
+            "angle": "360 deg", "operation": "new", "body_name": "Groove"
+        }),
+    );
+    let m = measure(&s, "Groove");
+    // Pappus: the section area rides its centroid's helical orbit (radius 10.40625 about the
+    // axis) while travelling 5 mm along it, one turn.
+    let want = std::f64::consts::PI * 1.74625_f64.powi(2) * (25.0 + (std::f64::consts::TAU * 10.40625_f64).powi(2)).sqrt();
+    assert!((m.volume - want).abs() < 1e-2 * want, "{} vs {want}", m.volume);
 }

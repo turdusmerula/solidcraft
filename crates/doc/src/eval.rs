@@ -2721,13 +2721,9 @@ fn placement_digest(doc: &Document, f: &Feature, st: Option<&ModelState>) -> u64
             }
         }
     }
-    // A linear pattern's direction curves and up-to point of another component too.
-    if let FeatureKind::Pattern { pattern: crate::PatternKind::Linear { dir1, dir2, to, .. }, .. } = &f.kind {
-        let sketches = [
-            dir1.curve.as_ref().map(|c| c.sketch),
-            dir2.as_ref().and_then(|d| d.curve.as_ref().map(|c| c.sketch)),
-            to.as_ref().map(|t| t.sketch),
-        ];
+    // A linear pattern's direction curve and up-to point of another component too.
+    if let FeatureKind::Pattern { pattern: crate::PatternKind::Linear { dir1, to, to2, .. }, .. } = &f.kind {
+        let sketches = [dir1.curve.as_ref().map(|c| c.sketch), to.as_ref().map(|t| t.sketch), to2.as_ref().map(|t| t.sketch)];
         for sk in sketches.into_iter().flatten() {
             if doc.feature(sk.0).is_some_and(|s| s.component != f.component) {
                 reads.sketch(doc, sk.0);
@@ -8384,10 +8380,45 @@ fn occurrences_from(doc: &Document, from: u64, ids: &[u64]) -> Option<Mat> {
 /// The placements (column-major matrices) of a pattern's copies, the original excluded.
 pub fn pattern_matrices(doc: &Document, st: &ModelState, p: &crate::PatternKind) -> Result<Vec<[[f64; 4]; 4]>> {
     let (vals, _) = doc.param_values();
-    pattern_transforms(doc, &vals, st, 0, p)
+    pattern_transforms(doc, &vals, st, 0, p, None)
 }
 
-fn pattern_transforms(doc: &Document, vals: &BTreeMap<String, Value>, st: &ModelState, component: u64, p: &crate::PatternKind) -> Result<Vec<Mat>> {
+/// Where a pattern's original instance sits: the middle of its source bodies' bounds. An
+/// up-to reference measures from here (how many instances fit between the original and it);
+/// without sources there is no seed (the direction's own anchor stands in).
+pub fn pattern_seed_center(doc: &Document, st: &ModelState, features: &[String], bodies: &[String]) -> Option<Vec3> {
+    let mut sum = Vec3::ZERO;
+    let mut n = 0usize;
+    let mut add = |b: &ModelBody| {
+        let bb = b.mesh().bounds();
+        sum = sum + (bb.min + bb.max) * 0.5;
+        n += 1;
+    };
+    for name in bodies {
+        if let Some(b) = st.body(name) {
+            add(b);
+        }
+    }
+    for name in features {
+        if let Ok(sf) = source_feature(doc, name) {
+            for b in &st.bodies {
+                if b.feature == sf.id {
+                    add(b);
+                }
+            }
+        }
+    }
+    (n > 0).then_some(sum * (1.0 / n as f64))
+}
+
+fn pattern_transforms(
+    doc: &Document,
+    vals: &BTreeMap<String, Value>,
+    st: &ModelState,
+    component: u64,
+    p: &crate::PatternKind,
+    seed: Option<Vec3>,
+) -> Result<Vec<Mat>> {
     let count = |e: &str| -> Result<usize> {
         let n = expr::eval_count(e, vals)?;
         if !(1.0..=MAX_INSTANCES as f64).contains(&n) {
@@ -8452,46 +8483,68 @@ fn pattern_transforms(doc: &Document, vals: &BTreeMap<String, Value>, st: &Model
                 out.push(m);
             }
         }
-        crate::PatternKind::Linear { dir1, count1, spacing1, dir2, count2, spacing2, alignment, alignment2, reversed, reversed2, skip, to, to_offset, .. } => {
-            let (anchor1, d1) = linear_dir(doc, st, component, dir1)?;
+        crate::PatternKind::Linear {
+            dir1,
+            count1,
+            spacing1,
+            count2,
+            alignment,
+            alignment2,
+            reversed,
+            reversed2,
+            skip,
+            to,
+            to_edge,
+            to_face,
+            to_offset,
+            to2,
+            to_edge2,
+            to_face2,
+            to_offset2,
+            symmetric2,
+            ..
+        } => {
+            let (dir_anchor, d1) = linear_dir(doc, st, component, dir1)?;
+            // An up-to extent measures from the original (the seed), not the world origin.
+            let anchor = seed.unwrap_or(dir_anchor);
             let s1 = val(vals, spacing1, Kind::Length)?;
-            let n1 = match to {
-                Some(to) => {
-                    if !(s1 > 0.0) {
-                        return Err(DocError::Invalid("linear pattern: up to reference needs a positive spacing".into()));
-                    }
-                    let offset = to_offset.as_ref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
-                    let d = (sketch_ref_point(st, to)? - anchor1).dot(d1) - offset;
-                    let n = (d / s1).floor() as i64 + 1;
-                    if n < 1 {
-                        return Err(DocError::Invalid("linear pattern: the reference point is not ahead of the direction anchor".into()));
-                    }
-                    if n > MAX_INSTANCES as i64 {
-                        return Err(DocError::Invalid(format!("pattern count must be 1…{MAX_INSTANCES}")));
-                    }
-                    n as usize
-                }
-                None => match count1 {
-                    Some(c) => count(c)?,
-                    None => return Err(DocError::Invalid("linear pattern: give `count1`, or `to` for an up-to-reference extent".into())),
-                },
+            let n1 =
+                linear_extent(doc, vals, st, component, anchor, d1, count1, s1, to.as_ref(), to_edge.map(|p| p.0), to_face.map(|p| p.0), to_offset)?;
+            // Direction 2 is always -dir1, measured from the same anchor. Its slots along
+            // itself: offsets in units of the shared spacing. Symmetric mirrors direction 1's
+            // count about the original (the middle slot), alternating sides.
+            let refs2 = usize::from(to2.is_some()) + usize::from(to_edge2.is_some()) + usize::from(to_face2.is_some());
+            let (d2, slots2): (Vec3, Vec<f64>) = if *symmetric2 {
+                let slots = (0..2 * n1 - 1).map(|j| solidcraft_sketch::PatternAlignment::Center.multiplier(j, false)).collect();
+                (-d1, slots)
+            } else if refs2 > 0 || count2.is_some() {
+                let n2 = linear_extent(
+                    doc,
+                    vals,
+                    st,
+                    component,
+                    anchor,
+                    d1 * -1.0,
+                    count2,
+                    s1,
+                    to2.as_ref(),
+                    to_edge2.map(|p| p.0),
+                    to_face2.map(|p| p.0),
+                    to_offset2,
+                )?;
+                (-d1, (0..n2).map(|j| alignment2.multiplier(j, *reversed2)).collect())
+            } else {
+                (Vec3::Y, vec![0.0])
             };
-            let (n2, s2, d2) = match (dir2, count2, spacing2) {
-                (Some(ld), Some(c), Some(sp)) => {
-                    let (_, d2) = linear_dir(doc, st, component, ld)?;
-                    (count(c)?, val(vals, sp, Kind::Length)?, d2)
-                }
-                _ => (1, 0.0, Vec3::Y),
-            };
-            if n1 * n2 > MAX_INSTANCES {
+            if n1 * slots2.len() > MAX_INSTANCES {
                 return Err(DocError::Invalid("too many pattern instances".into()));
             }
             for i in 0..n1 {
-                for j in 0..n2 {
+                for (j, m2) in slots2.iter().enumerate() {
                     if (i == 0 && j == 0) || skip.iter().any(|s| *s == [i + 1, j + 1]) {
                         continue;
                     }
-                    out.push(translation(d1 * (s1 * alignment.multiplier(i, *reversed)) + d2 * (s2 * alignment2.multiplier(j, *reversed2))));
+                    out.push(translation(d1 * (s1 * alignment.multiplier(i, *reversed)) + d2 * (s1 * m2)));
                 }
             }
         }
@@ -8540,6 +8593,143 @@ fn linear_dir(doc: &Document, st: &ModelState, component: u64, ld: &crate::Linea
     let (p0, t0) = path_at(&segs, 0.0);
     let d = t0.normalized().ok_or_else(|| DocError::Invalid("the direction curve has no direction".into()))?;
     Ok((p0, d))
+}
+
+/// One direction of a linear pattern: how many instances it makes — the fixed `count`, or as
+/// many `spacing` steps as fit from the direction anchor up to the reference (a sketch point,
+/// or an edge's or a face's extreme along the direction), stopping `to_offset` before it. The
+/// last instance stops before the reference: an exact multiple leaves the reference's place
+/// empty.
+fn linear_extent(
+    doc: &Document,
+    vals: &BTreeMap<String, Value>,
+    st: &ModelState,
+    component: u64,
+    anchor: Vec3,
+    d: Vec3,
+    count: &Option<crate::Expr>,
+    spacing: f64,
+    to: Option<&crate::SketchPointRef>,
+    to_edge: Option<Vec3>,
+    to_face: Option<Vec3>,
+    to_offset: &Option<crate::Expr>,
+) -> Result<usize> {
+    let refs = usize::from(to.is_some()) + usize::from(to_edge.is_some()) + usize::from(to_face.is_some());
+    if refs > 1 {
+        return Err(DocError::Invalid("linear pattern: one up-to reference only (a point, an edge or a face)".into()));
+    }
+    if refs > 0 && count.is_some() {
+        return Err(DocError::Invalid("linear pattern: `count` and an up-to reference do not go together".into()));
+    }
+    let fixed = |c: &crate::Expr| -> Result<usize> {
+        let n = val(vals, c, Kind::Unitless)?.round();
+        if !(1.0..=MAX_INSTANCES as f64).contains(&n) {
+            return Err(DocError::Invalid(format!("pattern count must be 1…{MAX_INSTANCES}")));
+        }
+        Ok(n as usize)
+    };
+    let extent = match (to, to_edge, to_face) {
+        (Some(to), None, None) => (sketch_ref_point(st, to)? - anchor).dot(d),
+        (None, Some(e), None) => {
+            // Edge and face picks are stored in the feature's component frame, as an extrude's
+            // To Object pick is; the sketch-point reference resolves itself.
+            let tst = state_in_frame(doc, st, component);
+            edge_extent(&tst, e, anchor, d)?
+        }
+        (None, None, Some(f)) => {
+            let tst = state_in_frame(doc, st, component);
+            face_extent(&tst, f, anchor, d)?
+        }
+        (None, None, None) => {
+            return match count {
+                Some(c) => fixed(c),
+                None => Err(DocError::Invalid("linear pattern: give a count, or an up-to reference for the extent".into())),
+            };
+        }
+        _ => return Err(DocError::Invalid("linear pattern: one up-to reference only (a point, an edge or a face)".into())),
+    };
+    if !(spacing > 0.0) {
+        return Err(DocError::Invalid("linear pattern: up to reference needs a positive spacing".into()));
+    }
+    let offset = to_offset.as_ref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
+    // Instances at 0, spacing, 2*spacing… while they lie before the reference (less the
+    // offset): the count is the extent over the spacing, rounded up, a hair down so an exact
+    // multiple does not put an instance on the reference.
+    let n = ((extent - offset) / spacing - 1e-9).ceil() as i64;
+    if n < 1 {
+        return Err(DocError::Invalid("linear pattern: the reference is not ahead of the direction anchor".into()));
+    }
+    if n > MAX_INSTANCES as i64 {
+        return Err(DocError::Invalid(format!("pattern count must be 1…{MAX_INSTANCES}")));
+    }
+    Ok(n as usize)
+}
+
+/// How many instances one direction of a linear pattern makes (its count, or the up-to
+/// reference's derivation): what the pattern dialog shows where the count is not editable.
+/// The extent measures from `seed` (the pattern's original instance) when given, else the
+/// direction's own anchor; `opposite` measures direction 2, which runs the other way.
+pub fn linear_direction_count(
+    doc: &Document,
+    st: &ModelState,
+    component: u64,
+    ld: &crate::LinearDir,
+    seed: Option<Vec3>,
+    opposite: bool,
+    count: Option<&crate::Expr>,
+    spacing: &crate::Expr,
+    to: Option<&crate::SketchPointRef>,
+    to_edge: Option<Vec3>,
+    to_face: Option<Vec3>,
+    to_offset: Option<&crate::Expr>,
+) -> std::result::Result<usize, String> {
+    let (vals, _) = doc.param_values();
+    let spacing = val(&vals, spacing, Kind::Length).map_err(|e| e.to_string())?;
+    let (dir_anchor, d0) = linear_dir(doc, st, component, ld).map_err(|e| e.to_string())?;
+    let anchor = seed.unwrap_or(dir_anchor);
+    let d = if opposite { d0 * -1.0 } else { d0 };
+    linear_extent(doc, &vals, st, component, anchor, d, &count.cloned(), spacing, to, to_edge, to_face, &to_offset.cloned())
+        .map_err(|e| e.to_string())
+}
+
+/// An up-to edge reference's place along the pattern direction: the nearest edge to the pick
+/// point, over every solid body, at its farthest point along `d` (the edge runs up to there).
+fn edge_extent(st: &ModelState, p: Vec3, anchor: Vec3, d: Vec3) -> Result<f64> {
+    let mut hit: Option<(f64, f64)> = None;
+    for b in st.bodies.iter().filter(|b| !b.body.is_mesh()) {
+        let size = b.body.size();
+        let Ok(edges) = b.body.edges((size * 1e-3).max(1e-3)) else { continue };
+        for e in &edges {
+            let dist = e.points.windows(2).map(|w| p.dist_to_segment(w[0], w[1])).fold(f64::INFINITY, f64::min);
+            if dist <= crate::appearance::pick_tolerance(b) && hit.is_none_or(|(bd, _)| dist < bd) {
+                let proj = e.points.iter().map(|q| (*q - anchor).dot(d)).fold(f64::NEG_INFINITY, f64::max);
+                hit = Some((dist, proj));
+            }
+        }
+    }
+    let (_, proj) = hit.ok_or_else(|| DocError::Invalid("linear pattern: no edge at the up-to reference".into()))?;
+    Ok(proj)
+}
+
+/// An up-to face reference's place along the pattern direction: the picked face's farthest
+/// point along `d` (the pattern fills up to the face there).
+fn face_extent(st: &ModelState, p: Vec3, anchor: Vec3, d: Vec3) -> Result<f64> {
+    let Some((bi, fi)) = face_at(st, p, None) else { return Err(DocError::Invalid("linear pattern: no face at the up-to reference".into())) };
+    let b = st.bodies.get(bi).ok_or_else(|| DocError::Invalid("linear pattern: the up-to face's body is gone".into()))?;
+    let mesh = b.mesh();
+    let mut proj = f64::NEG_INFINITY;
+    for (tri, tf) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        if *tf as usize != fi {
+            continue;
+        }
+        for q in mesh.tri(tri).into_iter().flatten() {
+            proj = proj.max((q - anchor).dot(d));
+        }
+    }
+    if !proj.is_finite() {
+        return Err(DocError::Invalid("linear pattern: the up-to face's body is gone".into()));
+    }
+    Ok(proj)
 }
 
 fn seg_len(s: &kernel::PathSeg) -> f64 {
@@ -8761,7 +8951,7 @@ fn source_label(doc: &Document, id: FeatureId) -> String {
 fn copied_features(doc: &Document, vals: &BTreeMap<String, Value>, st: &ModelState, src: &Feature) -> Result<Option<(Vec<FeatureId>, Vec<Mat>)>> {
     match &src.kind {
         FeatureKind::Pattern { features, pattern, bodies } if bodies.is_empty() => {
-            Ok(Some((features.clone(), pattern_transforms(doc, vals, st, src.component, pattern)?)))
+            Ok(Some((crate::plain(features), pattern_transforms(doc, vals, st, src.component, pattern, None)?)))
         }
         FeatureKind::Mirror { features, plane, bodies, .. } if bodies.is_empty() => {
             let pl = doc.resolve_plane_in(vals, plane, 0, src.component, Some(st))?;
@@ -10061,7 +10251,8 @@ fn eval_feature(
             Ok(())
         }
         FeatureKind::Pattern { features, pattern, bodies } => {
-            let mats = pattern_transforms(doc, vals, st, f.component, pattern)?;
+            let seed = pattern_seed_center(doc, st, &crate::plain(features), &crate::plain(bodies));
+            let mats = pattern_transforms(doc, vals, st, f.component, pattern, seed)?;
             if bodies.is_empty() {
                 return replay(doc, vals, f, st, features, &mats, warning);
             }

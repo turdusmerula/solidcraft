@@ -1538,3 +1538,162 @@ fn mirror_of_a_thread_threads_the_mirrored_hole() {
         }
     }
 }
+
+/// A linear pattern's up-to reference may be a body face: the count is derived from the
+/// face's extreme along the direction (SolidWorks' Up to reference), spacing and `offset`
+/// given, no `count1` — and the count follows the face when the model changes.
+#[test]
+fn linear_pattern_up_to_face_derives_the_count_and_follows_it() {
+    let mut s = Session::default();
+    run(&mut s, "parameters.add", json!({"name": "plate_l", "expression": "100 mm"}));
+    run(&mut s, "solid.box", json!({"length": "plate_l", "width": 50, "height": 5, "corner": [0, 0, 0], "name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 5, "width": 10, "height": 5, "corner": [0, 20, 5], "body_name": "Boss"}));
+    // The pick is on the plate's top face: it stays on it as the plate grows.
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 20, "to_face": [50, 25, 5], "offset": "10 mm", "operation": "new", "name": "Row"}),
+    );
+    // ceil((100 - 2.5 - 10) / 20) = 5 bosses, plus the plate.
+    assert_eq!(s.world_state().bodies.len(), 6, "{:?}", s.world_state().bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
+    // ceil((130 - 2.5 - 10) / 20) = 6 bosses, plus the plate.
+    run(&mut s, "parameters.change", json!({"name": "plate_l", "expression": "130 mm"}));
+    assert_eq!(s.world_state().bodies.len(), 7, "the count followed the grown face");
+    // Saved and reopened, the face reference evaluates the same.
+    let doc = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+    let reopened = Session::new(doc);
+    assert_eq!(reopened.world_state().bodies.len(), 7);
+}
+
+/// The up-to reference may be a body edge: the count follows the edge's extreme along the
+/// direction.
+#[test]
+fn linear_pattern_up_to_edge_derives_the_count() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 5, "corner": [0, 0, 0], "name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 5, "width": 10, "height": 5, "corner": [0, 20, 5], "body_name": "Boss"}));
+    // A pick on the plate's far rim edge (x = 100).
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 22, "to_edge": [100, 0, 2.5], "operation": "new", "name": "Row"}),
+    );
+    // floor(100 / 22) + 1 = 5 bosses, plus the plate.
+    assert_eq!(s.world_state().bodies.len(), 1 + (100.0_f64 / 22.0).floor() as usize + 1);
+}
+
+/// The count and an up-to reference are alternative ways to set the extent: never both, and
+/// never two references.
+#[test]
+fn linear_pattern_up_to_references_are_exclusive_with_the_count() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 5, "corner": [0, 0, 0], "name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 5, "width": 10, "height": 5, "corner": [0, 20, 5], "body_name": "Boss"}));
+    let base = |extra: Value| {
+        let mut p = json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 20, "operation": "new"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    for bad in [
+        json!({"count1": 3, "to_face": [50, 25, 5]}),
+        json!({"count1": 3, "to_edge": [100, 0, 2.5]}),
+        json!({"to_face": [50, 25, 5], "to_edge": [100, 0, 2.5]}),
+        json!({"to_face": [50, 25, 5], "to": {"sketch": "Plate", "point": "origin"}}),
+        json!({}),
+    ] {
+        assert!(s.execute("solid.pattern.linear", &base(bad.clone())).is_err(), "{bad}");
+    }
+}
+
+/// Direction 2 has the same extent choice as direction 1: its count, or an up-to reference
+/// (a body face here) that the count follows. Direction 2 always runs the opposite way of
+/// direction 1, and is optional. Both directions share `spacing1`.
+#[test]
+fn linear_pattern_up_to_on_direction_2_derives_its_count() {
+    let mut s = Session::default();
+    run(&mut s, "parameters.add", json!({"name": "plate_w", "expression": "50 mm"}));
+    // The plate spans y ∈ [-plate_w, 0]: direction 1 is +Y, so direction 2 (-Y) has room.
+    run(&mut s, "solid.box", json!({"length": 20, "width": "plate_w", "height": 5, "corner": [0, "-plate_w", 0], "name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [0, 0, 5], "body_name": "Boss"}));
+    // Direction 1: fixed count along +Y. Direction 2: up to the plate's side face, the -Y
+    // way. The pick is on the plate's top face, inside it whatever the width.
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies": ["Boss"], "dir1": [0, 1, 0], "count1": 3, "spacing1": 15, "to_face2": [10, -25, 5], "operation": "new", "name": "Grid"}),
+    );
+    let n2 = (50.0_f64 / 15.0).floor() as usize + 1;
+    assert_eq!(s.world_state().bodies.len(), 1 + 3 * n2, "3 x {n2} bosses plus the plate");
+    run(&mut s, "parameters.change", json!({"name": "plate_w", "expression": "80 mm"}));
+    let n2 = (80.0_f64 / 15.0).floor() as usize + 1;
+    assert_eq!(s.world_state().bodies.len(), 1 + 3 * n2, "direction 2's count followed the grown face");
+    // Direction 2's extent is exclusive with its count; an offset needs its reference.
+    for bad in [json!({"count2": 3, "to_face2": [10, -25, 5]}), json!({"offset2": "5 mm"})] {
+        let mut p = json!({"bodies": ["Boss"], "dir1": [0, 1, 0], "count1": 3, "spacing1": 15, "operation": "new"});
+        p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        assert!(s.execute("solid.pattern.linear", &p).is_err(), "{bad}");
+    }
+}
+
+/// Direction 2 in Symmetric mode mirrors direction 1 about the original: 2 * count1 - 1 slots
+/// along direction 2 at the shared spacing. No count2 or up-to reference goes with it.
+#[test]
+fn linear_pattern_symmetric_direction_2_mirrors_direction_1() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 200, "width": 200, "height": 5, "corner": [0, 0, 0], "name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [0, 0, 5], "body_name": "Boss"}));
+    let pattern = |s: &mut Session, extra: Value| {
+        let mut p = json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "count1": 4, "spacing1": 10, "operation": "new"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("solid.pattern.linear", &p).map_err(|e| e.to_string())
+    };
+    // 4 along X at the shared spacing 10, symmetric 2*4-1 = 7 slots along Y (at ±10, ±20,
+    // ±30 — inside the plate).
+    pattern(&mut s, json!({"symmetric2": true})).unwrap();
+    // Instances: 4 x 7 bosses (the source is slot 0), plus the plate.
+    assert_eq!(s.world_state().bodies.len(), 1 + 4 * 7);
+    // Symmetric takes no count2, reference or offset2.
+    for bad in [
+        json!({"symmetric2": true, "count2": 3}),
+        json!({"symmetric2": true, "to_face2": [10, 10, 5]}),
+        json!({"symmetric2": true, "offset2": "5 mm"}),
+    ] {
+        assert!(pattern(&mut s, bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// Up to stops BEFORE the reference: with the spacing an exact multiple of the distance,
+/// no instance lands on the reference's place.
+#[test]
+fn linear_pattern_up_to_stops_before_the_reference() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 5, "corner": [0, 0, 0], "body_name": "Plate"}));
+    // The boss is centred on x = 0: its seed is 100 mm from the face, 5 x spacing 20.
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [-2, -2, 5], "body_name": "Boss"}));
+    run(&mut s, "solid.pattern.linear", json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 20, "to_face": [50, 25, 5], "operation": "new"}));
+    let mut xs: Vec<f64> =
+        s.world_state().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    assert_eq!(xs, vec![-2.0, 18.0, 38.0, 58.0, 78.0], "the place at the face (98) stays empty: {xs:?}");
+}
+
+/// Direction 2's up to runs the OPPOSITE way of direction 1, measured from the original
+/// instance — also when the model sits far from the origin.
+#[test]
+fn linear_pattern_direction_2_up_to_runs_opposite_from_the_seed() {
+    let mut s = Session::default();
+    // The plate spans x ∈ [80, 220]; the boss (the seed) sits at x = 200.
+    run(&mut s, "solid.box", json!({"length": 140, "width": 50, "height": 5, "corner": [80, -25, 0], "body_name": "Plate"}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [200, 0, 5], "body_name": "Boss"}));
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "count1": 2, "spacing1": 14, "to_face2": [150, 0, 5], "operation": "new"}),
+    );
+    let xs: Vec<f64> =
+        s.world_state().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
+    let behind = xs.iter().filter(|x| **x < 200.0).count();
+    assert!(behind >= 4, "direction 2's copies run the -x way, behind the seed: {xs:?}");
+    assert!(xs.iter().all(|x| *x > 80.0), "every copy stops before the face at x = 80: {xs:?}");
+    assert!(xs.contains(&200.0) && xs.contains(&214.0), "direction 1's copies run +x: {xs:?}");
+}

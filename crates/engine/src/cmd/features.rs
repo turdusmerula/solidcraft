@@ -137,7 +137,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("solid.pattern.linear", "Linear Pattern", pattern_linear)
         .at("SOLID", "CREATE")
         .icon("pattern_rect")
-        .params("features?: [names] | bodies?: [names] | components?: [names]; dir1: [x,y,z]; dir1_curve?: {sketch: id|name, curve: curve id} (the direction, and an up-to-reference anchor, follow the curve when the sketch changes); count1?: expr (required unless to); spacing1: expr; dir2?, dir2_curve?, count2?, spacing2? (a second direction: dir2 or dir2_curve, with count2 and spacing2); alignment?, alignment2?: left|center|right (default right; counts include the original); reversed?, reversed2?: bool; skip?: [[i, j], …] (1-based instances not to make, (1,1) the first copy); to?: {sketch: id|name, point: sketch point id} (up to reference on direction 1: as many instances at spacing1 as fit between the direction anchor and the point); offset?: expr (stop this far before the point); operation?: new|join|cut|intersect (body copies: separate bodies, the default, or each combined into its source body)"),
+        .params("features?: [names] | bodies?: [names] | components?: [names]; dir1: [x,y,z]; dir1_curve?: {sketch: id|name, curve: curve id} (the direction, and an up-to-reference anchor, follow the curve when the sketch changes); count1?: expr (required unless an up-to reference: to, to_edge or to_face); spacing1: expr (the spacing both directions share); dir2?, dir2_curve? (a second direction), count2? (instances the opposite way of dir1), alignment?, alignment2?: left|center|right (default right; counts include the original); reversed?, reversed2?: bool; skip?: [[i, j], …] (1-based instances not to make, (1,1) the first copy); to?: {sketch: id|name, point: sketch point id} | to_edge?: [x,y,z] (a point on a body edge) | to_face?: [x,y,z] (a point on a body face) (one up-to reference on direction 1: as many instances at spacing1 as fit between the direction anchor and the reference, its extreme along dir1); offset?: expr (stop this far before the reference); to2?: {sketch: id|name, point: sketch point id} | to_edge2?: [x,y,z] | to_face2?: [x,y,z] (direction 2's up-to reference, measured the opposite way of dir1, instead of `count2`); offset2?: expr (direction 2's stop-before distance); symmetric2?: bool (direction 2 mirrors direction 1 about the original — 2×count1−1 slots each way at the shared spacing1; no `count2` or up-to reference); operation?: new|join|cut|intersect (body copies: separate bodies, the default, or each combined into its source body)"),
     CommandSpec::new("solid.mirror", "Mirror", mirror).at("SOLID", "CREATE").icon("mirror").params("features: [names] | bodies: [names] (combine?: join with the original); plane: XY|XZ|YZ|construction plane name or id|{origin, normal}|{origin, x_dir, y_dir} (origin coordinates may be length expressions; the mirror follows them, or a construction plane)"),
     CommandSpec::new("solid.hole", "Hole", hole)
         .at("SOLID", "CREATE")
@@ -2837,28 +2837,55 @@ fn pattern_linear(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let spacing1 = req_expr(cmd, p, "spacing1")?;
     check_expr(s, &spacing1, Kind::Length, cmd, "spacing1")?;
-    let (dir2, dir2_curve) = (p.get("dir2").and_then(vec3), dir_curve(s, p, "dir2_curve", cmd)?);
-    let (count2, spacing2) = (expr(p, "count2"), expr(p, "spacing2"));
-    if dir2.is_some() || dir2_curve.is_some() || count2.is_some() || spacing2.is_some() {
-        if dir2.is_none() && dir2_curve.is_none() {
-            return Err(bad(cmd, "a second direction takes `dir2` or `dir2_curve`, with `count2` and `spacing2`"));
+    let pick = |key: &str| -> Result<Option<Vec3>> {
+        let Some(v) = p.get(key) else { return Ok(None) };
+        let q = vec3(v).ok_or_else(|| bad(cmd, format!("`{key}` must be a point [x,y,z]")))?;
+        if !q.is_finite() {
+            return Err(bad(cmd, format!("`{key}` must be finite")));
         }
-        if count2.is_none() || spacing2.is_none() {
-            return Err(bad(cmd, "a second direction takes `count2` and `spacing2`"));
+        Ok(Some(q))
+    };
+    // Direction 2 is always the opposite of direction 1: it stores an extent only.
+    let count2 = expr(p, "count2");
+    let to2 = sketch_point_ref(s, p, "to2", cmd)?;
+    let to_edge2 = pick("to_edge2")?.map(Position);
+    let to_face2 = pick("to_face2")?.map(FacePick);
+    let refs2 = to2.iter().count() + to_edge2.iter().count() + to_face2.iter().count();
+    let to_offset2 = expr(p, "offset2");
+    let symmetric2 = bool_(p, "symmetric2").unwrap_or(false);
+    if symmetric2 {
+        if count2.is_some() || refs2 > 0 || to_offset2.is_some() {
+            return Err(bad(cmd, "a symmetric direction 2 mirrors direction 1: no `count2`, up-to reference or `offset2`"));
+        }
+    } else {
+        if refs2 > 1 {
+            return Err(bad(cmd, "one up-to reference only on direction 2: `to2`, `to_edge2` or `to_face2`"));
+        }
+        if refs2 > 0 && count2.is_some() {
+            return Err(bad(cmd, "`count2` and an up-to reference do not go together: the count follows the reference"));
         }
     }
     if let Some(c) = &count2 {
         check_expr(s, c, Kind::Unitless, cmd, "count2")?;
     }
-    if let Some(sp) = &spacing2 {
-        check_expr(s, sp, Kind::Length, cmd, "spacing2")?;
+    if let Some(o) = &to_offset2 {
+        if refs2 == 0 {
+            return Err(bad(cmd, "`offset2` goes with an up-to reference on direction 2"));
+        }
+        check_expr(s, o, Kind::Length, cmd, "offset2")?;
     }
     let to = sketch_point_ref(s, p, "to", cmd)?;
-    if to.is_some() && count1.is_some() {
-        return Err(bad(cmd, "`count1` and `to` do not go together: the count follows the reference"));
+    let to_edge = pick("to_edge")?.map(Position);
+    let to_face = pick("to_face")?.map(FacePick);
+    let refs = to.iter().count() + to_edge.iter().count() + to_face.iter().count();
+    if refs > 0 && count1.is_some() {
+        return Err(bad(cmd, "`count1` and an up-to reference do not go together: the count follows the reference"));
     }
-    if to.is_none() && count1.is_none() {
-        return Err(bad(cmd, "give `count1`, or `to` for an up-to-reference extent"));
+    if refs > 1 {
+        return Err(bad(cmd, "one up-to reference only: `to`, `to_edge` or `to_face`"));
+    }
+    if to.is_none() && to_edge.is_none() && to_face.is_none() && count1.is_none() {
+        return Err(bad(cmd, "give `count1`, or an up-to reference (`to`, `to_edge` or `to_face`) for its extent"));
     }
     let to_offset = expr(p, "offset");
     if let Some(o) = &to_offset {
@@ -2870,16 +2897,21 @@ fn pattern_linear(s: &mut Session, p: &Value) -> Result<Value> {
         dir1: solidcraft_doc::LinearDir { dir: Dir(dir1), curve: dir1_curve },
         count1,
         spacing1,
-        dir2: dir2.map(|d| solidcraft_doc::LinearDir { dir: Dir(d), curve: dir2_curve }),
         count2,
-        spacing2,
         alignment: super::alignment_param(p, "alignment", cmd)?,
         alignment2: super::alignment_param(p, "alignment2", cmd)?,
         reversed: super::reversed_param(p, "reversed", cmd)?,
         reversed2: super::reversed_param(p, "reversed2", cmd)?,
         skip,
         to,
+        to_edge,
+        to_face,
         to_offset,
+        to2,
+        to_edge2,
+        to_face2,
+        to_offset2,
+        symmetric2,
         operation: op,
     };
     finish_pattern(s, p, features, pattern, bodies)

@@ -1,6 +1,6 @@
 //! Sweep options through the commands: orientation, twist and end scale on solid.sweep and
 //! surface.sweep, checked against analytic values; naming, saving and hostile values; and
-//! solid.simple_sweep, which sweeps a custom profile along the helix whose axis, length and
+//! solid.helix_sweep, which sweeps a custom profile along the helix whose axis, length and
 //! direction come from two picked points.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

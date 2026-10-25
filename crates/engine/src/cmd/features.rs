@@ -66,7 +66,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&SWEEP_CONTRACT)
         .output(output_schema_for::<FeatureResult>)
         .params("sketch: profile sketch; profiles?; path_sketch: sketch; path: [curve ids in order]; path_body?: body name; path_edges?: [points on its edges] (the path is a chain of that body's edges, instead of a sketch's curves); orientation?: perpendicular (default: square to the path, turning with it) | parallel (as drawn: the profile moves without turning; the path must keep crossing its plane) | [x,y,z] (square to the path, its turn about the path fixed by this direction); twist?: angle expr (the profile turns this much about the path over its length; within 4 turns); scale?: expr (the profile's scale at the end, linear along the path; 0.01…100); rails?: [{sketch?: sketch (default path_sketch), curves: [curve ids in order]}] (guide rails, one or two, each meeting every plane square to the path once along it, from the end nearest the path's start: one rail turns the profile so its point where the rail starts stays on the rail and scales it with the rail's distance from the path; two rails carry it between them, its points where they start staying on both; rails take the default orientation, no twist and no scale, and a path without sharp corners); rail_fit?: scale (default: the profile grows and shrinks evenly) | stretch (only across to the rail, between the rails); operation?, touching?, targets?, name?, body_name?"),
-    CommandSpec::new("solid.simple_sweep", "Simple Sweep", simple_sweep)
+    CommandSpec::new("solid.helix_sweep", "Helix Sweep", helix_sweep)
         .at("SOLID", "CREATE")
         .icon("sweep")
         .params("sketch?: id|name (default: active or last sketch); profiles?; start: [x,y,z] in mm; end: [x,y,z] in mm (the line start → end is the helix axis: the sweep travels along it, winding around it); angle: angle expr (nonzero, at most four turns; how far the profile winds around the axis over the sweep, its sign the winding direction); operation?, targets?, name?, body_name?"),
@@ -3860,8 +3860,8 @@ fn sweep(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// axis by `angle` (the sign of the angle sets the winding direction) — one parametric
 /// feature; the profile's offset from the axis is the coil radius.
-fn simple_sweep(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "solid.simple_sweep";
+fn helix_sweep(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.helix_sweep";
     let sketch = feature_sketch(s, p, cmd)?;
     let start = point_param(s, p, "start", cmd)?.ok_or_else(|| bad(cmd, "`start` must be a point [x,y,z]"))?;
     let end = point_param(s, p, "end", cmd)?.ok_or_else(|| bad(cmd, "`end` must be a point [x,y,z]"))?;

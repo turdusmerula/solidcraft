@@ -638,7 +638,7 @@ fn a_dialog_takes_features_from_the_browser_history_rows() {
 
 form_case!(loft, "solid.loft", ["Operation"]);
 form_case!(sweep, "solid.sweep", ["Orientation"]);
-form_case!(simple_sweep, "solid.simple_sweep", ["Angle", "Operation"]);
+form_case!(helix_sweep, "solid.helix_sweep", ["Angle", "Operation"]);
 form_case!(offset_plane, "construct.plane.offset", ["Distance"]);
 form_case!(midplane, "construct.plane.midplane", []);
 form_case!(mesh_convert, "mesh.convert", ["Tolerance"]);

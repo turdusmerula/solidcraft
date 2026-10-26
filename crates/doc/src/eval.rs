@@ -8669,6 +8669,43 @@ fn linear_extent(
     Ok(n as usize)
 }
 
+/// A cut a plain boolean refuses — helical or coincident walls the B-rep boolean can't take —
+/// is cut faceted, like a thread. The faceting starts at the modeling tolerance and coarsens
+/// until the poly budget takes it; last, a grown tool nudges coincident faces off.
+fn cut_with(target: &Traced, tool: &Traced) -> Result<Option<Traced>> {
+    if let Ok(r) = kernel::boolean(&target.body, &tool.body, kernel::BoolOp::Cut) {
+        return Ok(r.map(|b| Traced::step(b, &[target, tool])));
+    }
+    let size = target.body.size().max(tool.body.size());
+    // Start as fine as the facet budget allows: the target's facets number about twice its
+    // surface area over tol² (the budget is 200k polys), within the modeling tolerances.
+    let mut tol = (size * 1e-3).max(1e-3);
+    if let Ok(coarse) = target.body.tessellate((size * 1e-2).max(1e-2)) {
+        let area: f64 = coarse.triangles.iter().filter_map(|t| coarse.tri(t)).map(|[a, b, c]| (b - a).cross(c - a).len() * 0.5).sum();
+        tol = ((2.0 * area / 120_000.0_f64).sqrt()).max(size * 1e-4).min(size * 1e-2);
+    }
+    for _ in 0..6 {
+        let Ok(mesh) = tool.body.tessellate(tol) else { break };
+        match kernel::faceted_boolean(&target.body, &mesh, kernel::BoolOp::Cut, tol) {
+            Ok(r) => return Ok(r.map(|b| Traced::step(b, &[target, tool]))),
+            Err(kernel::KernelError::Failed(m)) if m.contains("too detailed") => tol *= 2.0,
+            Err(e) => return Err(DocError::Invalid(format!("linear pattern cut: {e}"))),
+        }
+    }
+    let grown = grow_tool(tool)?;
+    Ok(kernel::boolean(&target.body, &grown.body, kernel::BoolOp::Cut)?.map(|b| Traced::step(b, &[target, tool])))
+}
+
+/// `t` scaled by `1 + 1e-3` about the middle of its bounds.
+fn grow_tool(t: &Traced) -> Result<Traced> {
+    let tol = (t.body.size() * 1e-3).max(1e-3);
+    let bb = t.body.tessellate(tol)?.bounds();
+    let c = (bb.min + bb.max) * 0.5;
+    let k = 1.0 + 1e-3;
+    let m: [[f64; 4]; 4] = [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [(1.0 - k) * c.x, (1.0 - k) * c.y, (1.0 - k) * c.z, 1.0]];
+    Ok(Traced { body: kernel::transform_matrix(&t.body, m)?, lineage: t.lineage.clone() })
+}
+
 /// A linear pattern's operation as a boolean, when it combines the copies into the source.
 fn pattern_bool_op(pattern: &crate::PatternKind) -> Option<kernel::BoolOp> {
     match pattern {

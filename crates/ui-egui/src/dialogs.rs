@@ -8436,7 +8436,7 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                         match &ld.curve {
                             Some(c) => {
                                 if let Some(inp) = d.inputs.get_mut(i) {
-                                    inp.items = vec![Sel::SketchCurve { id: format!("{}:{}", c.sketch.0, c.curve) }];
+                                    inp.items = vec![Sel::SketchCurve { id: format!("{}:{}", c.sketch.0, c.curve), sketch: Some(c.sketch.0) }];
                                 }
                             }
                             None => match world_axis(ld.dir.0) {

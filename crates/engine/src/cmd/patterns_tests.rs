@@ -1622,11 +1622,12 @@ fn linear_pattern_up_to_on_direction_2_derives_its_count() {
         "solid.pattern.linear",
         json!({"bodies": ["Boss"], "dir1": [0, 1, 0], "count1": 3, "spacing1": 15, "to_face2": [10, -25, 5], "operation": "new", "name": "Grid"}),
     );
-    let n2 = (50.0_f64 / 15.0).floor() as usize + 1;
-    assert_eq!(s.world_state().bodies.len(), 1 + 3 * n2, "3 x {n2} bosses plus the plate");
+    // Direction 2's up to: slots at 0, 15, 30, 45 (before the face 52 mm away) → 3 new.
+    let n2 = (52.0_f64 / 15.0).ceil() as usize;
+    assert_eq!(s.world_state().bodies.len(), 1 + 4 * n2, "4 x {n2} bosses plus the plate");
     run(&mut s, "parameters.change", json!({"name": "plate_w", "expression": "80 mm"}));
-    let n2 = (80.0_f64 / 15.0).floor() as usize + 1;
-    assert_eq!(s.world_state().bodies.len(), 1 + 3 * n2, "direction 2's count followed the grown face");
+    let n2 = (82.0_f64 / 15.0).ceil() as usize;
+    assert_eq!(s.world_state().bodies.len(), 1 + 4 * n2, "direction 2's count followed the grown face");
     // Direction 2's extent is exclusive with its count; an offset needs its reference.
     for bad in [json!({"count2": 3, "to_face2": [10, -25, 5]}), json!({"offset2": "5 mm"})] {
         let mut p = json!({"bodies": ["Boss"], "dir1": [0, 1, 0], "count1": 3, "spacing1": 15, "operation": "new"});
@@ -1647,11 +1648,10 @@ fn linear_pattern_symmetric_direction_2_mirrors_direction_1() {
         p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         s.execute("solid.pattern.linear", &p).map_err(|e| e.to_string())
     };
-    // 4 along X at the shared spacing 10, symmetric 2*4-1 = 7 slots along Y (at ±10, ±20,
-    // ±30 — inside the plate).
+    // 4 NEW along X at the shared spacing 10 (the source on top), symmetric mirrors the run
+    // about it: 2*5-1 = 9 slots along Y (at ±10, ±20, ±30, ±40 — inside the plate).
     pattern(&mut s, json!({"symmetric2": true})).unwrap();
-    // Instances: 4 x 7 bosses (the source is slot 0), plus the plate.
-    assert_eq!(s.world_state().bodies.len(), 1 + 4 * 7);
+    assert_eq!(s.world_state().bodies.len(), 1 + 5 * 9);
     // Symmetric takes no count2, reference or offset2.
     for bad in [
         json!({"symmetric2": true, "count2": 3}),
@@ -1696,4 +1696,48 @@ fn linear_pattern_direction_2_up_to_runs_opposite_from_the_seed() {
     assert!(behind >= 4, "direction 2's copies run the -x way, behind the seed: {xs:?}");
     assert!(xs.iter().all(|x| *x > 80.0), "every copy stops before the face at x = 80: {xs:?}");
     assert!(xs.contains(&200.0) && xs.contains(&214.0), "direction 1's copies run +x: {xs:?}");
+}
+
+/// An operation on a FEATURE pattern runs the source feature's bodies and the copies through
+/// one boolean: join fuses the boss and its copies into a single body.
+#[test]
+fn linear_feature_pattern_operation_combines_the_source() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 100, "height": 5, "corner": [0, 0, 0], "body_name": "Plate"}));
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Boss"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [10, 10], "radius": 3, "id": "c"}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "Boss", "distance": 5, "operation": "new", "name": "Boss"}));
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"features": ["Boss"], "dir1": [1, 0, 0], "count1": 3, "spacing1": 20, "operation": "join", "name": "Row"}),
+    );
+    assert_eq!(s.world_state().bodies.len(), 2, "the plate and the joined bosses");
+    let v = volume(&mut s);
+    // The plate, plus the source boss and its 3 copies (cylinders measure a hair under).
+    let want = 100.0 * 100.0 * 5.0 + 4.0 * PI * 9.0 * 5.0;
+    assert!(rel(v, want) < 1e-3, "{v} vs {want}");
+}
+
+/// A cut feature pattern drills its copies into the target: the plate gains the slots.
+#[test]
+fn linear_feature_pattern_cut_drills_the_copies() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 50, "height": 10, "corner": [0, 0, 0], "body_name": "Plate"}));
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Slot"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 25], "radius": 3, "id": "c"}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"sketch": "Slot", "distance": 10, "operation": "cut", "name": "Slot"}));
+    let slot = PI * 9.0 * 10.0;
+    let plate = 100.0 * 50.0 * 10.0;
+    assert!(rel(volume(&mut s), plate - slot) < 1e-3, "{}", volume(&mut s));
+    // 3 new slots at 40, 60 and 80 (the original sits at 20).
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"features": ["Slot"], "dir1": [1, 0, 0], "count1": 3, "spacing1": 20, "operation": "cut", "name": "Row"}),
+    );
+    assert_eq!(s.world_state().bodies.len(), 1, "the plate stays one body");
+    assert!(rel(volume(&mut s), plate - 4.0 * slot) < 1e-3, "{}", volume(&mut s));
 }

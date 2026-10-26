@@ -8508,11 +8508,13 @@ fn pattern_transforms(
             // An up-to extent measures from the original (the seed), not the world origin.
             let anchor = seed.unwrap_or(dir_anchor);
             let s1 = val(vals, spacing1, Kind::Length)?;
+            // A direction's count is its NEW instances; slot 0 on top is the original.
             let n1 =
-                linear_extent(doc, vals, st, component, anchor, d1, count1, s1, to.as_ref(), to_edge.map(|p| p.0), to_face.map(|p| p.0), to_offset)?;
+                linear_extent(doc, vals, st, component, anchor, d1, count1, s1, to.as_ref(), to_edge.map(|p| p.0), to_face.map(|p| p.0), to_offset)?
+                    + 1;
             // Direction 2 is always -dir1, measured from the same anchor. Its slots along
             // itself: offsets in units of the shared spacing. Symmetric mirrors direction 1's
-            // count about the original (the middle slot), alternating sides.
+            // run about the original (the middle slot), alternating sides.
             let refs2 = usize::from(to2.is_some()) + usize::from(to_edge2.is_some()) + usize::from(to_face2.is_some());
             let (d2, slots2): (Vec3, Vec<f64>) = if *symmetric2 {
                 let slots = (0..2 * n1 - 1).map(|j| solidcraft_sketch::PatternAlignment::Center.multiplier(j, false)).collect();
@@ -8531,7 +8533,7 @@ fn pattern_transforms(
                     to_edge2.map(|p| p.0),
                     to_face2.map(|p| p.0),
                     to_offset2,
-                )?;
+                )? + 1;
                 (-d1, (0..n2).map(|j| alignment2.multiplier(j, *reversed2)).collect())
             } else {
                 (Vec3::Y, vec![0.0])
@@ -8595,11 +8597,11 @@ fn linear_dir(doc: &Document, st: &ModelState, component: u64, ld: &crate::Linea
     Ok((p0, d))
 }
 
-/// One direction of a linear pattern: how many instances it makes — the fixed `count`, or as
-/// many `spacing` steps as fit from the direction anchor up to the reference (a sketch point,
-/// or an edge's or a face's extreme along the direction), stopping `to_offset` before it. The
-/// last instance stops before the reference: an exact multiple leaves the reference's place
-/// empty.
+/// One direction of a linear pattern: how many NEW instances it makes — the fixed `count`, or
+/// as many `spacing` steps as fit from the original instance up to the reference (a sketch
+/// point, or an edge's or a face's extreme along the direction), stopping `to_offset` before
+/// it. The last instance stops before the reference: an exact multiple leaves the reference's
+/// place empty.
 fn linear_extent(
     doc: &Document,
     vals: &BTreeMap<String, Value>,
@@ -8652,17 +8654,29 @@ fn linear_extent(
         return Err(DocError::Invalid("linear pattern: up to reference needs a positive spacing".into()));
     }
     let offset = to_offset.as_ref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
-    // Instances at 0, spacing, 2*spacing… while they lie before the reference (less the
-    // offset): the count is the extent over the spacing, rounded up, a hair down so an exact
-    // multiple does not put an instance on the reference.
-    let n = ((extent - offset) / spacing - 1e-9).ceil() as i64;
+    // Slots at 0, spacing, 2*spacing… while they lie before the reference (less the offset):
+    // their count is the extent over the spacing, rounded up, a hair down so an exact multiple
+    // does not put an instance on the reference. Slot 0 is the original instance: the NEW
+    // count the dialog shows and the feature stores is one less.
+    let slots = ((extent - offset) / spacing - 1e-9).ceil() as i64;
+    let n = slots - 1;
     if n < 1 {
-        return Err(DocError::Invalid("linear pattern: the reference is not ahead of the direction anchor".into()));
+        return Err(DocError::Invalid("linear pattern: the reference is not ahead of the original instance".into()));
     }
     if n > MAX_INSTANCES as i64 {
         return Err(DocError::Invalid(format!("pattern count must be 1…{MAX_INSTANCES}")));
     }
     Ok(n as usize)
+}
+
+/// A linear pattern's operation as a boolean, when it combines the copies into the source.
+fn pattern_bool_op(pattern: &crate::PatternKind) -> Option<kernel::BoolOp> {
+    match pattern {
+        crate::PatternKind::Linear { operation: crate::Operation::Join, .. } => Some(kernel::BoolOp::Union),
+        crate::PatternKind::Linear { operation: crate::Operation::Cut, .. } => Some(kernel::BoolOp::Cut),
+        crate::PatternKind::Linear { operation: crate::Operation::Intersect, .. } => Some(kernel::BoolOp::Intersect),
+        _ => None,
+    }
 }
 
 /// How many instances one direction of a linear pattern makes (its count, or the up-to
@@ -10254,40 +10268,97 @@ fn eval_feature(
             let seed = pattern_seed_center(doc, st, &crate::plain(features), &crate::plain(bodies));
             let mats = pattern_transforms(doc, vals, st, f.component, pattern, seed)?;
             if bodies.is_empty() {
-                return replay(doc, vals, f, st, features, &mats, warning);
+                let Some(bool_op) = pattern_bool_op(pattern) else {
+                    return replay(doc, vals, f, st, &crate::plain(features), &mats, warning);
+                };
+                // An operation runs the source features' bodies and the copies through one
+                // boolean: replay the copies, then combine.
+                let src_ids: std::collections::BTreeSet<u64> = features.iter().filter_map(|n| source_feature(doc, n).ok().map(|x| x.id)).collect();
+                let src_names: Vec<String> = st.bodies.iter().filter(|b| src_ids.contains(&b.feature)).map(|b| b.name.clone()).collect();
+                let before: std::collections::BTreeSet<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
+                replay(doc, vals, f, st, &crate::plain(features), &mats, warning)?;
+                let fresh: Vec<ModelBody> = st.bodies.iter().filter(|b| !before.contains(&b.name)).cloned().collect();
+                if fresh.is_empty() || src_names.is_empty() {
+                    return Ok(()); // The copies already joined their targets (the source's own operation).
+                }
+                let run: Vec<Traced> =
+                    src_names.iter().chain(fresh.iter().map(|b| &b.name)).filter_map(|n| st.body(n).map(|mb| mb.traced())).collect();
+                let gone: std::collections::BTreeSet<String> = src_names.iter().chain(fresh.iter().map(|b| &b.name)).cloned().collect();
+                let first_name = src_names.first().cloned().unwrap_or_else(|| "Pattern".into());
+                let first_feature = st.body(&first_name).map(|b| b.feature).unwrap_or(f.id);
+                st.bodies.retain(|b| !gone.contains(&b.name));
+                let mut iter = run.into_iter();
+                let mut current = iter.next();
+                for t in iter {
+                    let Some(cur) = current else { break };
+                    current = kernel::boolean(&cur.body, &t.body, bool_op)?.map(|b| Traced::step(b, &[&cur, &t]));
+                }
+                if let Some(res) = current {
+                    st.bodies.push(ModelBody::new(first_name, res.body, first_feature).with_lineage(res.lineage));
+                }
+                return Ok(());
             }
-            // A linear pattern's operation combines each copy into its source body, as a mirror
-            // with Combine joins the copy; other patterns always make separate bodies.
-            let bool_op = match pattern {
-                crate::PatternKind::Linear { operation: crate::Operation::Join, .. } => Some(kernel::BoolOp::Union),
-                crate::PatternKind::Linear { operation: crate::Operation::Cut, .. } => Some(kernel::BoolOp::Cut),
-                crate::PatternKind::Linear { operation: crate::Operation::Intersect, .. } => Some(kernel::BoolOp::Intersect),
-                _ => None,
-            };
-            if let Some(bool_op) = bool_op {
-                let mut output = 0;
+            // A linear pattern's operation: join and intersect combine the copies with the
+            // source body (the source part of the run); cut makes every instance — the source
+            // included — a tool, subtracted from the other bodies it overlaps. Other patterns
+            // always make separate bodies.
+            if let Some(bool_op) = pattern_bool_op(pattern) {
+                if bool_op == kernel::BoolOp::Cut {
+                    // The tools: the source and each copy. Every other solid body the tools
+                    // overlap is cut by them; the source itself stays (it is a tool).
+                    let mut tools: Vec<Traced> = Vec::new();
+                    for n in bodies {
+                        let mb = st.body(n).cloned().ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
+                        tools.push(mb.traced());
+                        for (k, m) in mats.iter().enumerate() {
+                            tools.push(moved_copy(&mb, kernel::transform_matrix(&mb.body, *m)?, k + 1));
+                        }
+                    }
+                    let bounds: Vec<solidcraft_geom::Aabb3> = tools
+                        .iter()
+                        .filter_map(|t| {
+                            let tol = (t.body.size() * 1e-3).max(1e-3);
+                            t.body.tessellate(tol).ok().map(|m| m.bounds())
+                        })
+                        .collect();
+                    let cut: std::collections::BTreeSet<String> = bodies.iter().map(|n| n.to_string()).collect();
+                    let targets: Vec<usize> = st
+                        .bodies
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| !cut.contains(&b.name) && !b.body.is_mesh() && bounds.iter().any(|bb| bb.meets(&b.mesh().bounds())))
+                        .map(|(i, _)| i)
+                        .collect();
+                    for i in targets {
+                        let Some(mb) = st.bodies.get(i).cloned() else { continue };
+                        let mut current: Option<Traced> = Some(mb.traced());
+                        for t in &tools {
+                            let Some(cur) = current else { break };
+                            current = cut_with(&cur, t)?;
+                        }
+                        match current {
+                            Some(res) => st.bodies[i] = ModelBody::new(mb.name.clone(), res.body, mb.feature).with_lineage(res.lineage),
+                            None => {
+                                st.bodies.remove(i);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 for n in bodies {
                     let i = st.bodies.iter().position(|b| &b.name == n).ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
                     let mb = st.bodies.get(i).cloned().ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?;
-                    let mut current = mb.traced();
+                    let mut current: Option<Traced> = Some(mb.traced());
                     for (k, m) in mats.iter().enumerate() {
                         let copy = moved_copy(&mb, kernel::transform_matrix(&mb.body, *m)?, k + 1);
-                        let combined = kernel::boolean(&current.body, &copy.body, bool_op)?
-                            .ok_or_else(|| DocError::Invalid("the pattern operation produced nothing".into()))?;
-                        current = Traced::step(combined, &[&current, &copy]);
+                        let Some(cur) = current else { break };
+                        // An intersect copy that removes everything ends the run empty.
+                        current = kernel::boolean(&cur.body, &copy.body, bool_op)?.map(|b| Traced::step(b, &[&cur, &copy]));
                     }
-                    let pieces = current.body.lumps()?;
-                    let lineages = crate::lineage::Lineage::lumps(&current.body, current.lineage.as_ref(), &pieces);
-                    for (k, (piece, lineage)) in pieces.into_iter().zip(lineages).enumerate() {
-                        if k == 0 {
-                            if let Some(slot) = st.bodies.get_mut(i) {
-                                *slot = ModelBody::new(mb.name.clone(), piece, mb.feature).with_lineage(lineage);
-                            }
-                        } else {
-                            let name = pattern_copy_name(st, f, output, &mb.name);
-                            st.bodies.push(ModelBody::new(name, piece, f.id).with_lineage(lineage));
-                            output += 1;
-                        }
+                    if let Some(res) = current {
+                        st.bodies[i] = ModelBody::new(mb.name.clone(), res.body, mb.feature).with_lineage(res.lineage);
+                    } else {
+                        st.bodies.remove(i);
                     }
                 }
                 return Ok(());

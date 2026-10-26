@@ -8669,41 +8669,96 @@ fn linear_extent(
     Ok(n as usize)
 }
 
-/// A cut a plain boolean refuses — helical or coincident walls the B-rep boolean can't take —
-/// is cut faceted, like a thread. The faceting starts at the modeling tolerance and coarsens
-/// until the poly budget takes it; last, a grown tool nudges coincident faces off.
-fn cut_with(target: &Traced, tool: &Traced) -> Result<Option<Traced>> {
-    if let Ok(r) = kernel::boolean(&target.body, &tool.body, kernel::BoolOp::Cut) {
-        return Ok(r.map(|b| Traced::step(b, &[target, tool])));
+/// Cuts the tools out of the target. The plain B-rep boolean first; when it refuses (helical
+/// or coincident walls), the cut is done on the tools' neighbourhood only: the target is split
+/// by the tools' box, the piece inside is cut faceted (its facets stay in the neighbourhood),
+/// and the exact pieces are joined back.
+fn cut_tools(target: &Traced, tools: &[Traced]) -> Result<Option<Traced>> {
+    let mut current: Option<Traced> = Some(target.clone());
+    for t in tools {
+        let Some(cur) = current else { break };
+        current = match kernel::boolean(&cur.body, &t.body, kernel::BoolOp::Cut) {
+            Ok(r) => r.map(|b| Traced::step(b, &[&cur, t])),
+            Err(_) => return cut_region(target, tools),
+        };
     }
-    let size = target.body.size().max(tool.body.size());
-    // Start as fine as the facet budget allows: the target's facets number about twice its
-    // surface area over tol² (the budget is 200k polys), within the modeling tolerances.
-    let mut tol = (size * 1e-3).max(1e-3);
-    if let Ok(coarse) = target.body.tessellate((size * 1e-2).max(1e-2)) {
-        let area: f64 = coarse.triangles.iter().filter_map(|t| coarse.tri(t)).map(|[a, b, c]| (b - a).cross(c - a).len() * 0.5).sum();
-        tol = ((2.0 * area / 120_000.0_f64).sqrt()).max(size * 1e-4).min(size * 1e-2);
-    }
-    for _ in 0..6 {
-        let Ok(mesh) = tool.body.tessellate(tol) else { break };
-        match kernel::faceted_boolean(&target.body, &mesh, kernel::BoolOp::Cut, tol) {
-            Ok(r) => return Ok(r.map(|b| Traced::step(b, &[target, tool]))),
-            Err(kernel::KernelError::Failed(m)) if m.contains("too detailed") => tol *= 2.0,
-            Err(e) => return Err(DocError::Invalid(format!("linear pattern cut: {e}"))),
-        }
-    }
-    let grown = grow_tool(tool)?;
-    Ok(kernel::boolean(&target.body, &grown.body, kernel::BoolOp::Cut)?.map(|b| Traced::step(b, &[target, tool])))
+    Ok(current)
 }
 
-/// `t` scaled by `1 + 1e-3` about the middle of its bounds.
-fn grow_tool(t: &Traced) -> Result<Traced> {
-    let tol = (t.body.size() * 1e-3).max(1e-3);
-    let bb = t.body.tessellate(tol)?.bounds();
-    let c = (bb.min + bb.max) * 0.5;
-    let k = 1.0 + 1e-3;
-    let m: [[f64; 4]; 4] = [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [(1.0 - k) * c.x, (1.0 - k) * c.y, (1.0 - k) * c.z, 1.0]];
-    Ok(Traced { body: kernel::transform_matrix(&t.body, m)?, lineage: t.lineage.clone() })
+/// The cut of every tool out of `target`, done on their neighbourhood only (see [`cut_tools`]).
+fn cut_region(target: &Traced, tools: &[Traced]) -> Result<Option<Traced>> {
+    let t0 = std::time::Instant::now();
+    eprintln!("cut_region: start");
+    let tsize = tools.iter().map(|t| t.body.size()).fold(0.0_f64, f64::max);
+    let mut tol = (tsize * 1e-3).max(1e-3);
+    // The box around every tool, padded past the faceting tolerance so the box's cut faces
+    // lie in exact geometry, away from the faceted grooves.
+    let tbb = tools
+        .iter()
+        .try_fold(None, |acc: Option<solidcraft_geom::Aabb3>, t| -> Result<Option<solidcraft_geom::Aabb3>> {
+            let bb = t.body.tessellate(tol)?.bounds();
+            Ok(acc.map_or(Some(bb), |a| Some(a.union(&bb))))
+        })?
+        .ok_or_else(|| DocError::Invalid("linear pattern cut: no tool".into()))?;
+    let pad = tol * 3.0 + tsize * 1e-4;
+    let bb = solidcraft_geom::Aabb3 { min: tbb.min - Vec3::new(pad, pad, pad), max: tbb.max + Vec3::new(pad, pad, pad) };
+    // Six inward faces; the target inside the box is cut, the pieces outside stay exact.
+    let faces = [
+        (Vec3::new(bb.min.x, 0.0, 0.0), Vec3::Y, Vec3::Z),
+        (Vec3::new(bb.max.x, 0.0, 0.0), Vec3::Z, Vec3::Y),
+        (Vec3::new(0.0, bb.min.y, 0.0), Vec3::Z, Vec3::X),
+        (Vec3::new(0.0, bb.max.y, 0.0), Vec3::X, Vec3::Z),
+        (Vec3::new(0.0, 0.0, bb.min.z), Vec3::X, Vec3::Y),
+        (Vec3::new(0.0, 0.0, bb.max.z), Vec3::Y, Vec3::X),
+    ];
+    let mut inside = Some(target.clone());
+    let mut outside: Vec<Traced> = Vec::new();
+    for (origin, x, y) in faces {
+        let Some(cur) = inside else { break };
+        let plane = Plane { origin, x, y };
+        let mut keep: Option<Traced> = None;
+        for part in split_by_plane_traced(&cur, &plane)? {
+            let c = part.body.tessellate(tol)?.bounds();
+            let center = (c.min + c.max) * 0.5;
+            if (center - origin).dot(plane.normal()) > 0.0 {
+                keep = Some(part);
+            } else {
+                outside.push(part);
+            }
+        }
+        inside = keep;
+    }
+    eprintln!("cut_region: splits done {:?}", t0.elapsed());
+    let Some(piece) = inside else { return Ok(Some(target.clone())) };
+    // Facet the piece as finely as the budget takes (its facets stay inside the box); every
+    // tool is one mesh, so the cut is one boolean.
+    if let Ok(coarse) = piece.body.tessellate(tsize * 1e-2) {
+        let area: f64 = coarse.triangles.iter().filter_map(|t| coarse.tri(t)).map(|[a, b, c]| (b - a).cross(c - a).len() * 0.5).sum();
+        tol = ((2.0 * area / 120_000.0_f64).sqrt()).max(tsize * 1e-4).min(tsize * 1e-2);
+    }
+    let mut mesh = solidcraft_geom::Mesh::default();
+    for t in tools {
+        let m = t.body.tessellate(tol)?;
+        let base = u32::try_from(mesh.positions.len()).unwrap_or(0);
+        mesh.positions.extend(m.positions);
+        mesh.triangles.extend(m.triangles.iter().map(|tr| [tr[0] + base, tr[1] + base, tr[2] + base]));
+    }
+    eprintln!("cut_region: meshed {:?} tol {tol}", t0.elapsed());
+    let cut_piece = kernel::faceted_boolean(&piece.body, &mesh, kernel::BoolOp::Cut, tol)?;
+    eprintln!("cut_region: faceted cut {:?}", t0.elapsed());
+    // Join the exact outside pieces and the cut piece: their shared box faces are planar, so
+    // the union stays on the kernel's well-handled coincident-planar path.
+    let mut iter = outside.into_iter().chain(cut_piece.map(|c| Traced::step(c, &[&piece, &tools[0]])));
+    let mut acc = iter.next();
+    for p in iter {
+        let Some(cur) = acc else {
+            acc = Some(p);
+            continue;
+        };
+        acc = kernel::boolean(&cur.body, &p.body, kernel::BoolOp::Union)?.map(|b| Traced::step(b, &[&cur, &p]));
+    }
+    eprintln!("cut_region: joined {:?}", t0.elapsed());
+    Ok(acc)
 }
 
 /// A linear pattern's operation as a boolean, when it combines the copies into the source.
@@ -10368,11 +10423,7 @@ fn eval_feature(
                         .collect();
                     for i in targets {
                         let Some(mb) = st.bodies.get(i).cloned() else { continue };
-                        let mut current: Option<Traced> = Some(mb.traced());
-                        for t in &tools {
-                            let Some(cur) = current else { break };
-                            current = cut_with(&cur, t)?;
-                        }
+                        let current = cut_tools(&mb.traced(), &tools)?;
                         match current {
                             Some(res) => st.bodies[i] = ModelBody::new(mb.name.clone(), res.body, mb.feature).with_lineage(res.lineage),
                             None => {

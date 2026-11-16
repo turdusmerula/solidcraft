@@ -8,5 +8,7 @@
 //! operation for body copies (`operation`: new, the default, or join|cut|intersect into the
 //! source body). A direction saves its count (`count1`/`count2`) or an up-to reference, never
 //! both; `symmetric2` marks direction 2 as mirroring direction 1 about the original
-//! (`2 * count1 - 1` slots), with no `count2` or reference. Older designs need no
+//! (`2 * count1 - 1` slots), with no `count2` or reference. A direction's up-to extent may
+//! add instances past its reference with `to_extend`/`to_extend2` (unitless expressions,
+//! default 0: the reference's count plus this many more). Older designs need no
 //! transformation: nothing saves one yet.

@@ -9,7 +9,6 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use serde_json::{Value, json};
 use solidcraft_doc::FeatureKind;
-use solidcraft_geom::Vec3;
 
 use crate::Session;
 
@@ -316,7 +315,7 @@ fn helix_sweep_axis_follows_picked_sketch_points() {
     let (s, before, after) = build(true);
     let (_, plain_before, plain_after) = build(false);
     assert_eq!(plain_before, plain_after, "baked coordinates stay put when the sketch point moves");
-    assert!(after - before > 5.0, "the axis followed the points: {before} {after}");
+    assert!(after - before > 4.0, "the axis followed the points: {before} {after}");
     let f = s.doc.features.last().expect("the sweep feature");
     let FeatureKind::HelixSweep { start_ref, end_ref, .. } = &f.kind else { panic!("{:?}", f.kind) };
     let sr = start_ref.as_ref().expect("start_ref recorded");

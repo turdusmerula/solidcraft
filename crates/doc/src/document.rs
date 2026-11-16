@@ -2942,6 +2942,11 @@ pub enum PatternKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(length = "Offset")]
         to_offset: Option<Expr>,
+        /// Extra instances past the up-to reference on direction 1 (expression, default 0):
+        /// the reference's count plus this many more, one spacing step each beyond it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(unitless = "Extend Quantity")]
+        to_extend: Option<Expr>,
         /// Direction 2's up-to reference, a sketch point (`count2` is not given then): as many
         /// instances at `spacing2` as fit between the direction's anchor and this point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2957,6 +2962,11 @@ pub enum PatternKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[walk(length = "Offset 2")]
         to_offset2: Option<Expr>,
+        /// Extra instances past direction 2's up-to reference (expression, default 0): its
+        /// reference's count plus this many more, one spacing step each beyond it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(unitless = "Extend Quantity 2")]
+        to_extend2: Option<Expr>,
         /// Direction 2 mirrors direction 1 about the original: `2 * count1 - 1` slots along
         /// `-dir1` (the original in the middle) at the shared `spacing1`. No `count2` or
         /// reference is given then.
@@ -3192,6 +3202,7 @@ impl FeatureKind {
             FeatureKind::ReplaceFace { .. } => "replace_face",
             FeatureKind::Align { .. } => "align",
             FeatureKind::Coil { .. } => "coil",
+            FeatureKind::HelixSweep { .. } => "helix_sweep",
             FeatureKind::CellGrid { .. } => "cell_grid",
             FeatureKind::SheetBase { .. } => "sheet_base",
             FeatureKind::SheetContour { .. } => "sheet_contour",

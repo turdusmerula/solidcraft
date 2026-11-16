@@ -2326,6 +2326,9 @@ fn fixed_pattern(pattern: &crate::PatternKind) -> bool {
     match pattern {
         crate::PatternKind::Rectangular { .. } => true,
         crate::PatternKind::Circular { axis_ref, axis_feature, .. } => axis_ref.is_none() && axis_feature.is_none(),
+        crate::PatternKind::Linear { dir1, to, to_edge, to_face, .. } => {
+            dir1.curve.is_none() && to.is_none() && to_edge.is_none() && to_face.is_none()
+        }
         crate::PatternKind::Path { .. } => false,
     }
 }
@@ -3698,7 +3701,7 @@ impl Model {
                     Ok(()) => {
                         // Copies are named after their sources through the instance transforms.
                         let mats = match &f.kind {
-                            FeatureKind::Pattern { pattern, .. } => pattern_transforms(doc, &vals, &state, f.component, pattern).unwrap_or_default(),
+                            FeatureKind::Pattern { pattern, .. } => pattern_transforms(doc, &vals, &state, f.component, pattern, None).unwrap_or_default(),
                             FeatureKind::Mirror { plane, .. } => doc
                                 .resolve_plane_in(&vals, plane, 0, f.component, Some(&state))
                                 .map(|pl| vec![mirror_matrix(&pl)])
@@ -8567,7 +8570,7 @@ pub fn pattern_seed_center(doc: &Document, st: &ModelState, features: &[String],
         }
     }
     for name in features {
-        if let Ok(sf) = source_feature(doc, name) {
+        if let Some(sf) = doc.find_feature(name) {
             for b in &st.bodies {
                 if b.feature == sf.id {
                     add(b);
@@ -8664,10 +8667,12 @@ fn pattern_transforms(
             to_edge,
             to_face,
             to_offset,
+            to_extend,
             to2,
             to_edge2,
             to_face2,
             to_offset2,
+            to_extend2,
             symmetric2,
             ..
         } => {
@@ -8676,9 +8681,21 @@ fn pattern_transforms(
             let anchor = seed.unwrap_or(dir_anchor);
             let s1 = val(vals, spacing1, Kind::Length)?;
             // A direction's count is its NEW instances; slot 0 on top is the original.
-            let n1 =
-                linear_extent(doc, vals, st, component, anchor, d1, count1, s1, to.as_ref(), to_edge.map(|p| p.0), to_face.map(|p| p.0), to_offset)?
-                    + 1;
+            let n1 = linear_extent(
+                doc,
+                vals,
+                st,
+                component,
+                anchor,
+                d1,
+                count1,
+                s1,
+                to.as_ref(),
+                to_edge.map(|p| p.0),
+                to_face.map(|p| p.0),
+                to_offset,
+                to_extend,
+            )? + 1;
             // Direction 2 is always -dir1, measured from the same anchor. Its slots along
             // itself: offsets in units of the shared spacing. Symmetric mirrors direction 1's
             // run about the original (the middle slot), alternating sides.
@@ -8700,6 +8717,7 @@ fn pattern_transforms(
                     to_edge2.map(|p| p.0),
                     to_face2.map(|p| p.0),
                     to_offset2,
+                    to_extend2,
                 )? + 1;
                 (-d1, (0..n2).map(|j| alignment2.multiplier(j, *reversed2)).collect())
             } else {
@@ -8767,8 +8785,8 @@ fn linear_dir(doc: &Document, st: &ModelState, component: u64, ld: &crate::Linea
 /// One direction of a linear pattern: how many NEW instances it makes — the fixed `count`, or
 /// as many `spacing` steps as fit from the original instance up to the reference (a sketch
 /// point, or an edge's or a face's extreme along the direction), stopping `to_offset` before
-/// it. The last instance stops before the reference: an exact multiple leaves the reference's
-/// place empty.
+/// it and adding `to_extend` more one step each past it. The last instance stops before the
+/// reference: an exact multiple leaves the reference's place empty.
 fn linear_extent(
     doc: &Document,
     vals: &BTreeMap<String, Value>,
@@ -8782,6 +8800,7 @@ fn linear_extent(
     to_edge: Option<Vec3>,
     to_face: Option<Vec3>,
     to_offset: &Option<crate::Expr>,
+    to_extend: &Option<crate::Expr>,
 ) -> Result<usize> {
     let refs = usize::from(to.is_some()) + usize::from(to_edge.is_some()) + usize::from(to_face.is_some());
     if refs > 1 {
@@ -8802,12 +8821,12 @@ fn linear_extent(
         (None, Some(e), None) => {
             // Edge and face picks are stored in the feature's component frame, as an extrude's
             // To Object pick is; the sketch-point reference resolves itself.
-            let tst = state_in_frame(doc, st, component);
-            edge_extent(&tst, e, anchor, d)?
+            let tst = state_in_frame(doc, st, component)?;
+            edge_extent(tst.as_ref(), e, anchor, d)?
         }
         (None, None, Some(f)) => {
-            let tst = state_in_frame(doc, st, component);
-            face_extent(&tst, f, anchor, d)?
+            let tst = state_in_frame(doc, st, component)?;
+            face_extent(tst.as_ref(), f, anchor, d)?
         }
         (None, None, None) => {
             return match count {
@@ -8821,12 +8840,22 @@ fn linear_extent(
         return Err(DocError::Invalid("linear pattern: up to reference needs a positive spacing".into()));
     }
     let offset = to_offset.as_ref().map(|e| val(vals, e, Kind::Length)).transpose()?.unwrap_or(0.0);
+    let extend = match to_extend {
+        None => 0,
+        Some(e) => {
+            let n = val(vals, e, Kind::Unitless)?.round() as i64;
+            if n < 0 {
+                return Err(DocError::Invalid("linear pattern: the extend quantity must be 0 or more".into()));
+            }
+            n
+        }
+    };
     // Slots at 0, spacing, 2*spacing… while they lie before the reference (less the offset):
     // their count is the extent over the spacing, rounded up, a hair down so an exact multiple
     // does not put an instance on the reference. Slot 0 is the original instance: the NEW
-    // count the dialog shows and the feature stores is one less.
+    // count the dialog shows and the feature stores is one less, plus the extend quantity.
     let slots = ((extent - offset) / spacing - 1e-9).ceil() as i64;
-    let n = slots - 1;
+    let n = slots - 1 + extend;
     if n < 1 {
         return Err(DocError::Invalid("linear pattern: the reference is not ahead of the original instance".into()));
     }
@@ -8856,8 +8885,7 @@ fn cut_tools(target: &Traced, tools: &[Traced]) -> Result<Option<Traced>> {
 /// The cut of `tool` out of `target` with the tool scaled by `1 + 1e-3` about the middle of
 /// its bounds: coincident faces are nudged off the target's, so the boolean can classify.
 fn grown_cut(target: &Traced, tool: &Traced) -> kernel::Result<Option<kernel::Body>> {
-    let tol = (tool.body.size() * 1e-3).max(1e-3);
-    let bb = tool.body.tessellate(tol)?.bounds();
+    let bb = tool.body.exact_bounds()?;
     let c = (bb.min + bb.max) * 0.5;
     let k = 1.0 + 1e-3;
     let m: [[f64; 4]; 4] = [[k, 0.0, 0.0, 0.0], [0.0, k, 0.0, 0.0], [0.0, 0.0, k, 0.0], [(1.0 - k) * c.x, (1.0 - k) * c.y, (1.0 - k) * c.z, 1.0]];
@@ -8891,14 +8919,29 @@ pub fn linear_direction_count(
     to_edge: Option<Vec3>,
     to_face: Option<Vec3>,
     to_offset: Option<&crate::Expr>,
+    to_extend: Option<&crate::Expr>,
 ) -> std::result::Result<usize, String> {
     let (vals, _) = doc.param_values();
     let spacing = val(&vals, spacing, Kind::Length).map_err(|e| e.to_string())?;
     let (dir_anchor, d0) = linear_dir(doc, st, component, ld).map_err(|e| e.to_string())?;
     let anchor = seed.unwrap_or(dir_anchor);
     let d = if opposite { d0 * -1.0 } else { d0 };
-    linear_extent(doc, &vals, st, component, anchor, d, &count.cloned(), spacing, to, to_edge, to_face, &to_offset.cloned())
-        .map_err(|e| e.to_string())
+    linear_extent(
+        doc,
+        &vals,
+        st,
+        component,
+        anchor,
+        d,
+        &count.cloned(),
+        spacing,
+        to,
+        to_edge,
+        to_face,
+        &to_offset.cloned(),
+        &to_extend.cloned(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// An up-to edge reference's place along the pattern direction: the nearest edge to the pick
@@ -10747,7 +10790,8 @@ fn eval_feature(
             Ok(())
         }
         FeatureKind::Pattern { features, pattern, bodies } => {
-            let seed = pattern_seed_center(doc, st, &crate::plain(features), &crate::plain(bodies));
+            let names: Vec<String> = features.iter().filter_map(|id| source_feature(doc, *id).ok().map(|f| f.name.clone())).collect();
+            let seed = pattern_seed_center(doc, st, &names, &crate::plain(bodies));
             let mats = pattern_transforms(doc, vals, st, f.component, pattern, seed)?;
             if bodies.is_empty() {
                 let Some(bool_op) = pattern_bool_op(pattern) else {
@@ -10755,7 +10799,7 @@ fn eval_feature(
                 };
                 // An operation runs the source features' bodies and the copies through one
                 // boolean: replay the copies, then combine.
-                let src_ids: std::collections::BTreeSet<u64> = features.iter().filter_map(|n| source_feature(doc, n).ok().map(|x| x.id)).collect();
+                let src_ids: std::collections::BTreeSet<u64> = features.iter().filter_map(|n| source_feature(doc, *n).ok().map(|x| x.id)).collect();
                 let src_names: Vec<String> = st.bodies.iter().filter(|b| src_ids.contains(&b.feature)).map(|b| b.name.clone()).collect();
                 let before: std::collections::BTreeSet<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
                 replay(doc, vals, f, st, &crate::plain(features), &mats, warning)?;
@@ -10796,13 +10840,7 @@ fn eval_feature(
                             tools.push(moved_copy(&mb, kernel::transform_matrix(&mb.body, *m)?, k + 1));
                         }
                     }
-                    let bounds: Vec<solidcraft_geom::Aabb3> = tools
-                        .iter()
-                        .filter_map(|t| {
-                            let tol = (t.body.size() * 1e-3).max(1e-3);
-                            t.body.tessellate(tol).ok().map(|m| m.bounds())
-                        })
-                        .collect();
+                    let bounds: Vec<solidcraft_geom::Aabb3> = tools.iter().filter_map(|t| t.body.exact_bounds().ok()).collect();
                     let cut: std::collections::BTreeSet<String> = bodies.iter().map(|n| n.to_string()).collect();
                     let targets: Vec<usize> = st
                         .bodies

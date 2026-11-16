@@ -343,6 +343,9 @@ crate::dialog_descriptor::dialog_descriptors! {
                 skip: String,
                 offset: String,
                 offset2: String,
+                /// Extra instances past the up-to reference ("0": none).
+                extend: String,
+                extend2: String,
                 operation: usize,
                 /// Direction 1's extent comes from its up-to reference, not `count`.
                 up_to1: bool,
@@ -1052,6 +1055,8 @@ impl Dialog {
                     skip: String::new(),
                     offset: "0 mm".into(),
                     offset2: "0 mm".into(),
+                    extend: "0".into(),
+                    extend2: "0".into(),
                     operation: 0,
                     up_to1: false,
 
@@ -1061,7 +1066,7 @@ impl Dialog {
                     SelInput::new("Objects", BODIES, true),
                     SelInput::new("Direction", AXES | EDGES | CURVES | FACES | selection::VERTICES | selection::SKETCH_POINTS, false),
                     SelInput::new("Up to", selection::POINTS | EDGES | FACES, false),
-                    SelInput::new("Up to 2", selection::POINTS | EDGES | FACES, false),
+                    SelInput::new("Up to", selection::POINTS | EDGES | FACES, false),
                 ],
             ),
             "mesh.convert" => Dialog::new(
@@ -3205,6 +3210,8 @@ fn placement_row(d: &mut Dialog, ui: &mut egui::Ui, app: &SolveApp) {
                         skip: String::new(),
                         offset: "0 mm".into(),
                         offset2: "0 mm".into(),
+                        extend: "0".into(),
+                        extend2: "0".into(),
                         operation: 0,
                         up_to1: false,
 
@@ -3214,7 +3221,7 @@ fn placement_row(d: &mut Dialog, ui: &mut egui::Ui, app: &SolveApp) {
                         SelInput::new("Objects", BODIES, true),
                         SelInput::new("Direction", AXES | EDGES | CURVES | FACES | selection::VERTICES | selection::SKETCH_POINTS, false),
                         SelInput::new("Up to", selection::POINTS | EDGES | FACES, false),
-                        SelInput::new("Up to 2", selection::POINTS | EDGES | FACES, false),
+                        SelInput::new("Up to", selection::POINTS | EDGES | FACES, false),
                     ],
                 ),
             };
@@ -5445,54 +5452,10 @@ fn sel_world_point(app: &SolveApp, sel: &Sel) -> Option<Vec3> {
     }
 }
 
-/// A linear pattern direction slot as the doc's direction: its pick (a curve reference follows
-/// the sketch), else the direction vector kept in `extra` when the pick was an axis.
-pub(crate) fn pattern_dir_pick_inputs(
-    app: &SolveApp,
-    inputs: &[SelInput],
-    extra: &serde_json::Map<String, Value>,
-    i: usize,
-    key: &str,
-) -> Option<solidcraft_engine::doc::LinearDir> {
-    if let Some(x) = inputs.get(i).and_then(|i| i.items.first())
-        && let Some((v, _)) = axis_of(app, x)
-    {
-        let curve = sketch_curve_of(app, x).and_then(|(sk, curve)| {
-            sk.parse::<u64>().ok().map(|id| solidcraft_engine::doc::LinearDirCurve { sketch: solidcraft_engine::doc::SketchId(id), curve })
-        });
-        return Some(solidcraft_engine::doc::LinearDir { dir: solidcraft_engine::doc::Dir(v), curve });
-    }
-    extra
-        .get(key)
-        .and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok())
-        .map(|a| solidcraft_engine::doc::LinearDir { dir: solidcraft_engine::doc::Dir(Vec3::new(a[0], a[1], a[2])), curve: None })
-}
-
-/// The up-to reference picked in a direction's "Up to" slot: its sketch point, edge or face
-/// (the point where it was picked), each `None` when nothing valid is picked.
-pub(crate) fn pattern_up_to_pick_inputs(
-    app: &SolveApp,
-    inputs: &[SelInput],
-    slot: usize,
-) -> (Option<solidcraft_engine::doc::SketchPointRef>, Option<Vec3>, Option<Vec3>) {
-    match inputs.get(slot).and_then(|i| i.items.first()) {
-        Some(Sel::SketchPoint { id }) => {
-            let (sk, point) = match id.split_once(':') {
-                Some((k, q)) => (k.to_string(), q.to_string()),
-                None => match app.session.active_sketch {
-                    Some(a) => (a.to_string(), id.clone()),
-                    None => return (None, None, None),
-                },
-            };
-            let to = sk.parse::<u64>().ok().map(|id| solidcraft_engine::doc::SketchPointRef { sketch: solidcraft_engine::doc::SketchId(id), point });
-            (to, None, None)
-        }
-        Some(Sel::Edge { point, .. }) => (None, Some(*point), None),
-        Some(Sel::Face { point, .. }) => (None, None, Some(*point)),
-        _ => (None, None, None),
-    }
-}
-
+/// The body every picked edge and face lies on, when they all lie on one. A face feature given
+/// it finds its faces there alone; without it, it looks through every body for each point and
+/// takes the one whose box is nearest, which in an assembly can be an enclosing part with no face
+/// there ("no face at …") and meshes every part of a large design (#4555, as Shell names it).
 fn single_body(picks: &[Sel]) -> Option<String> {
     let mut bodies = picks.iter().filter_map(|x| match x {
         Sel::Edge { body, .. } | Sel::Face { body, .. } => Some(body),
@@ -6479,7 +6442,7 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             pattern_objects(s, sels(d, 0), &mut p);
             ("solid.pattern.path", p)
         }
-        Kind::PatternLinear { count, spacing, count2, skip, offset, offset2, operation, up_to1, mode2 } => {
+        Kind::PatternLinear { count, spacing, count2, skip, offset, offset2, extend, extend2, operation, up_to1, mode2 } => {
             need(0, "objects")?;
             let mut p = json!({"spacing1": spacing});
             pattern_objects(s, sels(d, 0), &mut p);
@@ -6534,6 +6497,9 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             };
             if *up_to1 {
                 extent(&mut p, 2, "to", "offset", offset)?;
+                if !extend.trim().is_empty() {
+                    p["extend"] = json!(extend);
+                }
             } else {
                 p["count1"] = json!(count);
             }
@@ -6546,6 +6512,9 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
                 }
                 2 => {
                     extent(&mut p, 3, "to2", "offset2", offset2)?;
+                    if !extend2.trim().is_empty() {
+                        p["extend2"] = json!(extend2);
+                    }
                 }
                 3 => {
                     p["symmetric2"] = json!(true);
@@ -7221,7 +7190,7 @@ pub(crate) fn direction_of(app: &SolveApp, sel: &Sel) -> Option<Vec3> {
     match sel {
         // A model edge, straight or not: its tangent at the pick.
         Sel::Edge { body, index, point } => {
-            let b = app.session.world_state().body(body).cloned()?;
+            let b = app.session.world_state().ok()?.body(body).cloned()?;
             let m = b.mesh();
             let e = m.edges.get(*index)?;
             let (a, z, _) = e.windows(2).map(|w| (w[0], w[1], point.dist_to_segment(w[0], w[1]))).min_by(|x, y| x.2.total_cmp(&y.2))?;
@@ -7229,7 +7198,7 @@ pub(crate) fn direction_of(app: &SolveApp, sel: &Sel) -> Option<Vec3> {
         }
         // A face: its normal at the pick.
         Sel::Face { body, point, .. } => {
-            let b = app.session.world_state().body(body).cloned()?;
+            let b = app.session.world_state().ok()?.body(body).cloned()?;
             let m = b.mesh();
             let (a, c, d, _) = m
                 .triangles
@@ -7245,7 +7214,7 @@ pub(crate) fn direction_of(app: &SolveApp, sel: &Sel) -> Option<Vec3> {
         // A point: the way from the origin to it.
         Sel::Vertex { point, .. } => (*point - Vec3::ZERO).normalized(),
         Sel::SketchPoint { id } => {
-            let st = app.session.world_state();
+            let st = app.session.world_state().ok()?;
             let (sk, pid) = match id.split_once(':') {
                 Some((k, q)) => (k.parse::<u64>().ok()?, q.to_string()),
                 None => (app.session.active_sketch?, id.clone()),
@@ -8529,10 +8498,12 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                     to_edge,
                     to_face,
                     to_offset,
+                    to_extend,
                     to2,
                     to_edge2,
                     to_face2,
                     to_offset2,
+                    to_extend2,
                     symmetric2,
                     operation,
                 } => {
@@ -8551,7 +8522,8 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                                     to: &Option<solidcraft_engine::doc::SketchPointRef>,
                                     to_edge: &Option<solidcraft_engine::doc::Position>,
                                     to_face: &Option<solidcraft_engine::doc::FacePick>,
-                                    to_offset: &Option<solidcraft_engine::doc::Expr>|
+                                    to_offset: &Option<solidcraft_engine::doc::Expr>,
+                                    to_extend: &Option<solidcraft_engine::doc::Expr>|
                      -> Option<usize> {
                         solidcraft_engine::doc::linear_direction_count(
                             &s.doc,
@@ -8566,6 +8538,7 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                             to_edge.map(|p| p.0),
                             to_face.map(|p| p.0),
                             to_offset.as_ref(),
+                            to_extend.as_ref(),
                         )
                         .ok()
                     };
@@ -8582,19 +8555,21 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
                     };
                     d.kind = Kind::PatternLinear {
                         count: count1.as_deref().map(str::to_string).unwrap_or_else(|| {
-                            computed(dir1, false, count1, spacing1, to, to_edge, to_face, to_offset)
+                            computed(dir1, false, count1, spacing1, to, to_edge, to_face, to_offset, to_extend)
                                 .map(|n| n.to_string())
                                 .unwrap_or_else(|| "3".into())
                         }),
                         spacing: spacing1.to_string(),
                         count2: count2.as_deref().map(str::to_string).unwrap_or_else(|| {
-                            computed(dir1, true, count2, spacing1, to2, to_edge2, to_face2, to_offset2)
+                            computed(dir1, true, count2, spacing1, to2, to_edge2, to_face2, to_offset2, to_extend2)
                                 .map(|n| n.to_string())
                                 .unwrap_or_else(|| "1".into())
                         }),
                         skip: skip.iter().map(|s| format!("{},{}", s[0], s[1])).collect::<Vec<_>>().join("; "),
                         offset: to_offset.as_deref().map(str::to_string).unwrap_or_else(|| "0 mm".into()),
                         offset2: to_offset2.as_deref().map(str::to_string).unwrap_or_else(|| "0 mm".into()),
+                        extend: to_extend.as_deref().map(str::to_string).unwrap_or_else(|| "0".into()),
+                        extend2: to_extend2.as_deref().map(str::to_string).unwrap_or_else(|| "0".into()),
                         operation: op_index(operation),
                         up_to1: up1,
                         mode2,
@@ -8726,7 +8701,7 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
             }
             let world = |pe: &solidcraft_engine::doc::PointExpr| {
                 let c = |e: &solidcraft_engine::doc::Expr| s.doc.eval(e, ValueKind::Length).unwrap_or(0.0);
-                solidcraft_engine::geom::Vec3::new(c(&pe[0]), c(&pe[1]), c(&pe[2]))
+                Vec3::new(c(&pe[0]), c(&pe[1]), c(&pe[2]))
             };
             for (i, (pe, r)) in [(1, (hs_start, start_ref)), (2, (hs_end, end_ref))] {
                 if let Some(inp) = d.inputs.get_mut(i) {

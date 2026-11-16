@@ -1382,6 +1382,193 @@ fn editing_a_rolled_back_pattern_says_it_is_not_built() {
     assert_eq!(reply["warning"], "1 of 1 cut copies remove no material", "{reply}");
 }
 
+// solid.pattern.linear: directions that follow sketch curves, instances to skip, an
+// up-to-reference extent and an operation for body copies.
+
+/// A linear pattern of a feature replays it like the rectangular one: two extra holes.
+#[test]
+fn linear_feature_pattern_replays_the_source() {
+    let mut s = feature_pattern_plate();
+    let plate = 120.0 * 120.0 * 5.0;
+    let hole = PI * 1.0 * 5.0;
+    // 3 new holes at 75, 90 and 105 (the original sits at 60): all inside the 120 plate.
+    run(&mut s, "solid.pattern.linear", json!({"features":["Hole"],"dir1":[1,0,0],"count1":3,"spacing1":15,"name":"Row"}));
+    assert!(rel(volume(&mut s), plate - 4.0 * hole) < 1e-3, "{}", volume(&mut s));
+}
+
+/// With operation join the copies fuse into the source body; cut and intersect combine the same way.
+#[test]
+fn linear_body_pattern_operation_combines_the_copies() {
+    let fn_ = |operation: &str, spacing: f64| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+        run(
+            &mut s,
+            "solid.pattern.linear",
+            json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":spacing,"operation":operation,"name":"Row"}),
+        );
+        (s.world_state().unwrap().bodies.len(), volume(&mut s))
+    };
+    let (bodies, v) = fn_("join", 15.0);
+    assert_eq!(bodies, 1, "the copies join the source into one body");
+    assert!(rel(v, 4000.0) < 1e-9, "{v}");
+    // Only what every copy overlaps remains: the cube, narrowed three times to 1 mm.
+    let (bodies, v) = fn_("intersect", 3.0);
+    assert_eq!(bodies, 1);
+    assert!(rel(v, 100.0) < 1e-9, "{v}");
+}
+
+/// A body pattern with Cut makes every instance of the patterned body — the source included —
+/// a tool: the bodies the tools overlap are cut (SFU2005's groove cutter and its copies cut
+/// the shaft), and the tool body itself stays.
+#[test]
+fn linear_body_pattern_cut_cuts_the_bodies_the_copies_overlap() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 10, "height": 10, "corner": [0, 0, 0], "body_name": "Plate"}));
+    // A cutter half the plate's height: notches that leave the plate one connected body.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 5, "corner": [10, 0, 5], "body_name": "Cutter"}));
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies": ["Cutter"], "dir1": [1, 0, 0], "count1": 2, "spacing1": 20, "operation": "cut", "name": "Grooves"}),
+    );
+    assert_eq!(s.world_state().unwrap().bodies.len(), 2, "the cut plate and the cutter, still a tool");
+    let cut_plate = 60.0 * 10.0 * 10.0 - 3.0 * 10.0 * 10.0 * 5.0;
+    let v = volume(&mut s);
+    assert!(rel(v, cut_plate + 10.0 * 10.0 * 5.0) < 1e-9, "{v}");
+    let m = solidcraft_kernel::measure(&s.world_state().unwrap().body("Plate").unwrap().body).unwrap();
+    assert!(rel(m.volume, cut_plate) < 1e-9, "the source and both copies cut the plate: {}", m.volume);
+}
+
+/// Without an operation the copies stay separate bodies (the default).
+#[test]
+fn linear_body_pattern_defaults_to_separate_bodies() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+    run(&mut s, "solid.pattern.linear", json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":15,"name":"Row"}));
+    assert_eq!(s.world_state().unwrap().bodies.len(), 4, "3 new copies plus the source");
+    assert!(rel(volume(&mut s), 4000.0) < 1e-9, "{}", volume(&mut s));
+}
+
+/// The skip list leaves out the listed 1-based instances.
+#[test]
+fn linear_pattern_skip_leaves_out_the_listed_instances() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+    run(&mut s, "solid.pattern.linear", json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":15,"skip":[[2,1]],"name":"Row"}));
+    assert_eq!(s.world_state().unwrap().bodies.len(), 3, "one of the 3 new copies is skipped, the source stays");
+}
+
+/// Up to reference computes the count from the point: copies at 20 and 40 fit before 50, and an
+/// offset shortens the run. `count1` and `to` do not go together, and one of them is required.
+#[test]
+fn linear_pattern_up_to_reference_computes_the_count() {
+    let build = |offset: Option<Value>| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+        run(&mut s, "sketch.create", json!({"plane":"XY","name":"Ref"}));
+        run(&mut s, "sketch.point", json!({"point":[50,0]}));
+        run(&mut s, "sketch.finish", json!({}));
+        let r = s.doc.find_feature("Ref").unwrap().id;
+        let mut p = json!({"bodies":["Cube"],"dir1":[1,0,0],"spacing1":20,"to":{"sketch":r,"point":"p1"},"name":"Row"});
+        if let Some(o) = offset {
+            p.as_object_mut().unwrap().insert("offset".into(), o);
+        }
+        run(&mut s, "solid.pattern.linear", p);
+        s.world_state().unwrap().bodies.len()
+    };
+    assert_eq!(build(None), 3, "copies at 20 and 40");
+    assert_eq!(build(Some(json!("15 mm"))), 2, "only the copy at 20 fits before 50 - 15");
+}
+
+/// `extend` adds instances past the up-to reference, one spacing step each (default 0: none).
+#[test]
+fn linear_pattern_extend_adds_instances_past_the_reference() {
+    let build = |extra: &dyn Fn(u64) -> Value| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+        run(&mut s, "sketch.create", json!({"plane":"XY","name":"Ref"}));
+        run(&mut s, "sketch.point", json!({"point":[50,0],"id":"p1"}));
+        run(&mut s, "sketch.point", json!({"point":[-50,0],"id":"p2"}));
+        run(&mut s, "sketch.finish", json!({}));
+        let r = s.doc.find_feature("Ref").unwrap().id;
+        let mut p = json!({"bodies":["Cube"],"dir1":[1,0,0],"spacing1":20,"to":{"sketch":r,"point":"p1"},"name":"Row"});
+        p.as_object_mut().unwrap().extend(extra(r).as_object().unwrap().clone());
+        run(&mut s, "solid.pattern.linear", p);
+        s.world_state().unwrap().bodies.len()
+    };
+    assert_eq!(build(&|_| json!({})), 3, "no extend: the original plus copies at 20 and 40");
+    assert_eq!(build(&|_| json!({"extend": 2})), 5, "the original plus copies at 20, 40, 60 and 80");
+    assert_eq!(build(&|_| json!({"extend": "0"})), 3, "an explicit 0 extends by none");
+    // Direction 2 (the opposite way) extends with its own `extend2`; its reference sits on
+    // direction 2's side of the original: the opposite way along direction 1. Direction 2's
+    // count is its rows across every column: 2 natural + 1 extend + the original row.
+    assert_eq!(
+        build(&|r| json!({"to2": {"sketch": r, "point": "p2"}, "extend2": 1})),
+        12,
+        "3 columns along +x (the original plus 2 copies), 4 rows along -x: 3 x 4 instances"
+    );
+}
+
+/// `extend` goes with an up-to reference only, on its own direction.
+#[test]
+fn linear_pattern_extend_requires_an_up_to_reference() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+    run(&mut s, "sketch.create", json!({"plane":"XY","name":"Ref"}));
+    run(&mut s, "sketch.point", json!({"point":[50,0],"id":"p1"}));
+    run(&mut s, "sketch.point", json!({"point":[-50,0],"id":"p2"}));
+    run(&mut s, "sketch.finish", json!({}));
+    let r = s.doc.find_feature("Ref").unwrap().id;
+    let n = s.doc.features.len();
+    let extend_alone = json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":20,"extend":2});
+    assert!(s.execute("solid.pattern.linear", &extend_alone).is_err(), "extend without a direction-1 reference");
+    let extend2_alone = json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":20,"count2":2,"extend2":2});
+    assert!(s.execute("solid.pattern.linear", &extend2_alone).is_err(), "extend2 without a direction-2 reference");
+    assert_eq!(s.doc.features.len(), n, "no feature is added on refusal");
+    let extend2_with_ref = json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":20,"to2":{"sketch":r,"point":"p2"},"extend2":2});
+    assert!(s.execute("solid.pattern.linear", &extend2_with_ref).is_ok(), "extend2 with a direction-2 reference");
+}
+
+#[test]
+fn linear_pattern_refuses_count1_with_to_and_neither() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+    run(&mut s, "sketch.create", json!({"plane":"XY","name":"Ref"}));
+    run(&mut s, "sketch.point", json!({"point":[50,0]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let r = s.doc.find_feature("Ref").unwrap().id;
+    let n = s.doc.features.len();
+    let with_both = json!({"bodies":["Cube"],"dir1":[1,0,0],"count1":3,"spacing1":20,"to":{"sketch":r,"point":"p1"}});
+    assert!(s.execute("solid.pattern.linear", &with_both).is_err(), "count1 with to");
+    let with_neither = json!({"bodies":["Cube"],"dir1":[1,0,0],"spacing1":20});
+    assert!(s.execute("solid.pattern.linear", &with_neither).is_err(), "no count1 and no to");
+    assert_eq!(s.doc.features.len(), n, "no feature is added on refusal");
+}
+
+/// A direction picked as a sketch line is followed: tilting the line moves the copies.
+#[test]
+fn linear_pattern_direction_follows_the_sketch_line() {
+    let mut s = Session::default();
+    run(&mut s, "parameters.add", json!({"name":"h","expression":"0 mm"}));
+    run(&mut s, "sketch.create", json!({"plane":"XY","name":"Dir"}));
+    run(&mut s, "sketch.line", json!({"points":[[0,0],[10,0]],"ids":["l1"]}));
+    run(&mut s, "sketch.dimension", json!({"entities":["l1"],"value":"26 mm"}));
+    run(&mut s, "sketch.dimension", json!({"entities":["origin","l1.end"],"type":"vertical","value":"h"}));
+    run(&mut s, "sketch.finish", json!({}));
+    let dir = s.doc.find_feature("Dir").unwrap().id;
+    run(&mut s, "solid.box", json!({"length":10,"width":10,"height":10,"corner":[0,0,0],"body_name":"Cube"}));
+    run(
+        &mut s,
+        "solid.pattern.linear",
+        json!({"bodies":["Cube"],"dir1":[1,0,0],"dir1_curve":{"sketch":dir,"curve":"l1"},"count1":3,"spacing1":"13 mm","name":"Row"}),
+    );
+    let reach = |s: &Session| solidcraft_kernel::measure(&s.world_state().unwrap().body("Cube (2)").unwrap().body).unwrap().bbox.max.y;
+    assert!(reach(&s) < 10.5, "the line runs along X: {}", reach(&s));
+    run(&mut s, "parameters.change", json!({"name":"h","expression":"24 mm"}));
+    assert!(reach(&s) > 15.0, "the copies follow the tilted line: {}", reach(&s));
+}
+
 /// A 100 x 60 x 30 box shelled 5 mm (floor included) with a 20 x 11 boss joined to its +Y wall:
 /// 67,500 mm³ hollow, 73,500 mm³ with the boss, which adds 6,000 mm³ (#6452).
 fn hollow_box_with_join_boss() -> Session {
@@ -1599,14 +1786,14 @@ fn linear_pattern_up_to_face_derives_the_count_and_follows_it() {
         json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 20, "to_face": [50, 25, 5], "offset": "10 mm", "operation": "new", "name": "Row"}),
     );
     // ceil((100 - 2.5 - 10) / 20) = 5 bosses, plus the plate.
-    assert_eq!(s.world_state().bodies.len(), 6, "{:?}", s.world_state().bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
+    assert_eq!(s.world_state().unwrap().bodies.len(), 6, "{:?}", s.world_state().unwrap().bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
     // ceil((130 - 2.5 - 10) / 20) = 6 bosses, plus the plate.
     run(&mut s, "parameters.change", json!({"name": "plate_l", "expression": "130 mm"}));
-    assert_eq!(s.world_state().bodies.len(), 7, "the count followed the grown face");
+    assert_eq!(s.world_state().unwrap().bodies.len(), 7, "the count followed the grown face");
     // Saved and reopened, the face reference evaluates the same.
     let doc = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
     let reopened = Session::new(doc);
-    assert_eq!(reopened.world_state().bodies.len(), 7);
+    assert_eq!(reopened.world_state().unwrap().bodies.len(), 7);
 }
 
 /// The up-to reference may be a body edge: the count follows the edge's extreme along the
@@ -1623,7 +1810,7 @@ fn linear_pattern_up_to_edge_derives_the_count() {
         json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 22, "to_edge": [100, 0, 2.5], "operation": "new", "name": "Row"}),
     );
     // floor(100 / 22) + 1 = 5 bosses, plus the plate.
-    assert_eq!(s.world_state().bodies.len(), 1 + (100.0_f64 / 22.0).floor() as usize + 1);
+    assert_eq!(s.world_state().unwrap().bodies.len(), 1 + (100.0_f64 / 22.0).floor() as usize + 1);
 }
 
 /// The count and an up-to reference are alternative ways to set the extent: never both, and
@@ -1668,10 +1855,10 @@ fn linear_pattern_up_to_on_direction_2_derives_its_count() {
     );
     // Direction 2's up to: slots at 0, 15, 30, 45 (before the face 52 mm away) → 3 new.
     let n2 = (52.0_f64 / 15.0).ceil() as usize;
-    assert_eq!(s.world_state().bodies.len(), 1 + 4 * n2, "4 x {n2} bosses plus the plate");
+    assert_eq!(s.world_state().unwrap().bodies.len(), 1 + 4 * n2, "4 x {n2} bosses plus the plate");
     run(&mut s, "parameters.change", json!({"name": "plate_w", "expression": "80 mm"}));
     let n2 = (82.0_f64 / 15.0).ceil() as usize;
-    assert_eq!(s.world_state().bodies.len(), 1 + 4 * n2, "direction 2's count followed the grown face");
+    assert_eq!(s.world_state().unwrap().bodies.len(), 1 + 4 * n2, "direction 2's count followed the grown face");
     // Direction 2's extent is exclusive with its count; an offset needs its reference.
     for bad in [json!({"count2": 3, "to_face2": [10, -25, 5]}), json!({"offset2": "5 mm"})] {
         let mut p = json!({"bodies": ["Boss"], "dir1": [0, 1, 0], "count1": 3, "spacing1": 15, "operation": "new"});
@@ -1695,7 +1882,7 @@ fn linear_pattern_symmetric_direction_2_mirrors_direction_1() {
     // 4 NEW along X at the shared spacing 10 (the source on top), symmetric mirrors the run
     // about it: 2*5-1 = 9 slots along Y (at ±10, ±20, ±30, ±40 — inside the plate).
     pattern(&mut s, json!({"symmetric2": true})).unwrap();
-    assert_eq!(s.world_state().bodies.len(), 1 + 5 * 9);
+    assert_eq!(s.world_state().unwrap().bodies.len(), 1 + 5 * 9);
     // Symmetric takes no count2, reference or offset2.
     for bad in [
         json!({"symmetric2": true, "count2": 3}),
@@ -1716,7 +1903,7 @@ fn linear_pattern_up_to_stops_before_the_reference() {
     run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [-2, -2, 5], "body_name": "Boss"}));
     run(&mut s, "solid.pattern.linear", json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "spacing1": 20, "to_face": [50, 25, 5], "operation": "new"}));
     let mut xs: Vec<f64> =
-        s.world_state().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
+        s.world_state().unwrap().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
     xs.sort_by(|a, b| a.total_cmp(b));
     assert_eq!(xs, vec![-2.0, 18.0, 38.0, 58.0, 78.0], "the place at the face (98) stays empty: {xs:?}");
 }
@@ -1735,7 +1922,7 @@ fn linear_pattern_direction_2_up_to_runs_opposite_from_the_seed() {
         json!({"bodies": ["Boss"], "dir1": [1, 0, 0], "count1": 2, "spacing1": 14, "to_face2": [150, 0, 5], "operation": "new"}),
     );
     let xs: Vec<f64> =
-        s.world_state().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
+        s.world_state().unwrap().bodies.iter().filter(|b| b.name != "Plate").map(|b| solidcraft_kernel::measure(&b.body).unwrap().bbox.min.x).collect();
     let behind = xs.iter().filter(|x| **x < 200.0).count();
     assert!(behind >= 4, "direction 2's copies run the -x way, behind the seed: {xs:?}");
     assert!(xs.iter().all(|x| *x > 80.0), "every copy stops before the face at x = 80: {xs:?}");
@@ -1757,7 +1944,7 @@ fn linear_feature_pattern_operation_combines_the_source() {
         "solid.pattern.linear",
         json!({"features": ["Boss"], "dir1": [1, 0, 0], "count1": 3, "spacing1": 20, "operation": "join", "name": "Row"}),
     );
-    assert_eq!(s.world_state().bodies.len(), 2, "the plate and the joined bosses");
+    assert_eq!(s.world_state().unwrap().bodies.len(), 2, "the plate and the joined bosses");
     let v = volume(&mut s);
     // The plate, plus the source boss and its 3 copies (cylinders measure a hair under).
     let want = 100.0 * 100.0 * 5.0 + 4.0 * PI * 9.0 * 5.0;
@@ -1782,7 +1969,7 @@ fn linear_feature_pattern_cut_drills_the_copies() {
         "solid.pattern.linear",
         json!({"features": ["Slot"], "dir1": [1, 0, 0], "count1": 3, "spacing1": 20, "operation": "cut", "name": "Row"}),
     );
-    assert_eq!(s.world_state().bodies.len(), 1, "the plate stays one body");
+    assert_eq!(s.world_state().unwrap().bodies.len(), 1, "the plate stays one body");
     assert!(rel(volume(&mut s), plate - 4.0 * slot) < 1e-3, "{}", volume(&mut s));
 }
 

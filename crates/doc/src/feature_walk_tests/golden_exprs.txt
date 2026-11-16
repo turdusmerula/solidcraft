@@ -170,6 +170,10 @@ sweep_options
     Twist = sweep.twist (Angle)
     Scale = sweep.scale (Unitless)
   expressions: sweep.twist, sweep.scale
+helix_sweep
+  inputs:
+    Angle = helix.angle (Angle)
+  expressions: helix.angle, helix.x, helix.y, 0, helix.x, helix.y, helix.length
 shell
   inputs:
     Thickness = shell.thickness (Length)

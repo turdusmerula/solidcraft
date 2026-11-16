@@ -77,6 +77,10 @@ sweep_options
   sketches: [1, 2]
   remap_refs: path_sketch, sketch
   remap_bodies: targets[0]
+helix_sweep
+  sketches: [1]
+  remap_refs: sketch
+  remap_bodies: targets[0]
 shell
   remap_bodies: body
 draft

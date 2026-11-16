@@ -132,12 +132,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("features: [names] | bodies: [names] | components: [names]; axis: X|Y|Z | construction axis name (followed when edited) | {origin, dir} (origin coordinates may be length expressions; the pattern follows them) | {edge|face: [x,y,z]} (a straight or circular edge, or a cylinder, cone or torus face: about its axis, followed as the model changes); count; angle? (default 360 deg; partial arcs include both ends); alignment?: left|center|right (default right; original stays fixed); reversed?: bool (Flip; selects the extra side for even centered counts)"),
     CommandSpec::new("solid.pattern.path", "Pattern on Path", pattern_path)
         .at("SOLID", "CREATE")
-        .icon("pattern_rect")
+        .icon("pattern_path")
         .params("features: [names] | bodies: [names]; path_sketch: sketch; path: [curve ids in order]; count; spacing (between instances) | distance (first to last); orientation?: identical|path; flip?: bool"),
     CommandSpec::new("solid.pattern.linear", "Linear Pattern", pattern_linear)
         .at("SOLID", "CREATE")
         .icon("pattern_rect")
-        .params("features?: [names] | bodies?: [names] | components?: [names]; dir1: [x,y,z]; dir1_curve?: {sketch: id|name, curve: curve id} (the direction, and an up-to-reference anchor, follow the curve when the sketch changes); count1?: expr (required unless an up-to reference: to, to_edge or to_face); spacing1: expr (the spacing both directions share); dir2?, dir2_curve? (a second direction), count2? (instances the opposite way of dir1), alignment?, alignment2?: left|center|right (default right; counts include the original); reversed?, reversed2?: bool; skip?: [[i, j], …] (1-based instances not to make, (1,1) the first copy); to?: {sketch: id|name, point: sketch point id} | to_edge?: [x,y,z] (a point on a body edge) | to_face?: [x,y,z] (a point on a body face) (one up-to reference on direction 1: as many instances at spacing1 as fit between the direction anchor and the reference, its extreme along dir1); offset?: expr (stop this far before the reference); to2?: {sketch: id|name, point: sketch point id} | to_edge2?: [x,y,z] | to_face2?: [x,y,z] (direction 2's up-to reference, measured the opposite way of dir1, instead of `count2`); offset2?: expr (direction 2's stop-before distance); symmetric2?: bool (direction 2 mirrors direction 1 about the original — 2×count1−1 slots each way at the shared spacing1; no `count2` or up-to reference); operation?: new|join|cut|intersect (body copies: separate bodies, the default, or each combined into its source body)"),
+        .params("features?: [names] | bodies?: [names] | components?: [names]; dir1: [x,y,z]; dir1_curve?: {sketch: id|name, curve: curve id} (the direction, and an up-to-reference anchor, follow the curve when the sketch changes); count1?: expr (required unless an up-to reference: to, to_edge or to_face); spacing1: expr (the spacing both directions share); dir2?, dir2_curve? (a second direction), count2? (instances the opposite way of dir1), alignment?, alignment2?: left|center|right (default right; counts include the original); reversed?, reversed2?: bool; skip?: [[i, j], …] (1-based instances not to make, (1,1) the first copy); to?: {sketch: id|name, point: sketch point id} | to_edge?: [x,y,z] (a point on a body edge) | to_face?: [x,y,z] (a point on a body face) (one up-to reference on direction 1: as many instances at spacing1 as fit between the direction anchor and the reference, its extreme along dir1); offset?: expr (stop this far before the reference); to2?: {sketch: id|name, point: sketch point id} | to_edge2?: [x,y,z] | to_face2?: [x,y,z] (direction 2's up-to reference, measured the opposite way of dir1, instead of `count2`); offset2?: expr (direction 2's stop-before distance); extend?: expr (extra instances past direction 1's up-to reference, default 0) | extend2?: expr (extra instances past direction 2's up-to reference, default 0); symmetric2?: bool (direction 2 mirrors direction 1 about the original — 2×count1−1 slots each way at the shared spacing1; no `count2` or up-to reference); operation?: new|join|cut|intersect (body copies: separate bodies, the default, or each combined into its source body)"),
     CommandSpec::new("solid.mirror", "Mirror", mirror).at("SOLID", "CREATE").icon("mirror").params("features: [names] | bodies: [names] (combine?: join with the original); plane: XY|XZ|YZ|construction plane name or id|{origin, normal}|{origin, x_dir, y_dir} (origin coordinates may be length expressions; the mirror follows them, or a construction plane)"),
     CommandSpec::new("solid.hole", "Hole", hole)
         .at("SOLID", "CREATE")
@@ -2939,6 +2939,21 @@ fn pattern_linear(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(o) = &to_offset {
         check_expr(s, o, Kind::Length, cmd, "offset")?;
     }
+    // Extra instances past an up-to reference: the reference's count plus this many more.
+    let extend = expr(p, "extend");
+    if let Some(e) = &extend {
+        if refs == 0 {
+            return Err(bad(cmd, "`extend` goes with an up-to reference on direction 1"));
+        }
+        check_expr(s, e, Kind::Unitless, cmd, "extend")?;
+    }
+    let extend2 = expr(p, "extend2");
+    if let Some(e) = &extend2 {
+        if refs2 == 0 {
+            return Err(bad(cmd, "`extend2` goes with an up-to reference on direction 2"));
+        }
+        check_expr(s, e, Kind::Unitless, cmd, "extend2")?;
+    }
     let skip = skip_list(p, cmd)?;
     let op = operation(p, cmd)?;
     let pattern = solidcraft_doc::PatternKind::Linear {
@@ -2955,10 +2970,12 @@ fn pattern_linear(s: &mut Session, p: &Value) -> Result<Value> {
         to_edge,
         to_face,
         to_offset,
+        to_extend: extend,
         to2,
         to_edge2,
         to_face2,
         to_offset2,
+        to_extend2: extend2,
         symmetric2,
         operation: op,
     };
@@ -4135,7 +4152,7 @@ fn helix_sweep(s: &mut Session, p: &Value) -> Result<Value> {
             end_ref,
             angle,
             operation: operation(p, cmd)?,
-            targets: string_list(p, "targets").into_iter().map(BodyName).collect(),
+            targets: string_list(cmd, p, "targets")?.into_iter().map(BodyName).collect(),
         },
     )
 }

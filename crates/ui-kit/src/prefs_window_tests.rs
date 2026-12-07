@@ -175,9 +175,16 @@ fn the_window_switches_page_searches_and_highlights_and_cancel_restores_the_snap
 
     frame(&ctx, &mut fake, key(egui::Key::Enter));
     assert_eq!((fake.window.section, fake.window.filter.as_str()), (0, ""), "Enter opens the match's page and leaves search");
+    let first_draw = settings_search::current_reveal(&ctx).map(|r| r.until);
     frame(&ctx, &mut fake, Vec::new());
     assert_eq!(fake.drawn, ["alpha"]);
     assert!(registry::handle_at("test:revealed").is_some(), "the opened row is outlined");
+    // The outline's time starts when the row first draws, and later frames keep it.
+    let first_draw = first_draw.filter(|t| !t.is_nan()).or_else(|| settings_search::current_reveal(&ctx).map(|r| r.until));
+    frame(&ctx, &mut fake, Vec::new());
+    assert!(first_draw.is_some_and(|t| !t.is_nan()), "the row's first draw starts the outline's time");
+    assert_eq!(fake.window.reveal.as_ref().map(|r| r.until), first_draw, "the window keeps the time the row's first draw set");
+    assert_eq!(settings_search::current_reveal(&ctx).map(|r| r.until), first_draw);
 
     fake.values.grid = true;
     frame(&ctx, &mut fake, Vec::new());
@@ -199,6 +206,55 @@ fn apply_keeps_the_change_and_restore_defaults_resets_only_the_page_shown() {
     assert_eq!(fake.values, Values { grid: false, shadow: true }, "General's defaults leave the other page alone");
     assert_eq!(click(&ctx, &mut fake, "test:cancel"), Some(Button::Cancel));
     assert_eq!(fake.values, Values { grid: true, shadow: true }, "Cancel returns to the last Apply");
+}
+
+#[test]
+fn the_title_bar_fold_collapses_the_window_to_its_bar_and_keeps_its_state() {
+    let (ctx, mut fake) = opened();
+    assert!(registry::handle_at("dialog:collapse").is_some(), "the title bar has a fold button");
+    let expanded = registry::rect_of("test:window").expect("the window is published");
+    fake.values.grid = true;
+    frame(&ctx, &mut fake, Vec::new());
+    assert!(apply_pending(&fake), "a change is pending before the fold");
+
+    assert_eq!(click(&ctx, &mut fake, "dialog:collapse"), None);
+    frame(&ctx, &mut fake, Vec::new());
+    assert!(fake.drawn.is_empty(), "no page draws while collapsed");
+    assert!(registry::rect_of("test:page_body").is_none(), "the page body is hidden");
+    assert!(
+        registry::handle_at("test:ok").is_none() && registry::handle_at("test:apply").is_none() && registry::handle_at("test:cancel").is_none(),
+        "the footer is hidden"
+    );
+    assert!(
+        registry::handle_at("test:defaults").is_none() && registry::handle_at("test:search").is_none(),
+        "the left slot and the search are hidden"
+    );
+    assert!(registry::handle_at("dialog:close").is_some(), "the close button stays");
+    let collapsed = registry::rect_of("test:window").expect("the collapsed bar is published");
+    assert!(collapsed.height() < expanded.height(), "the window is only its title bar");
+    assert!(
+        fake.window.open && fake.window.snapshot().is_some() && apply_pending(&fake),
+        "the window stays open with its snapshot and pending change"
+    );
+    frame(&ctx, &mut fake, Vec::new());
+    let settled = registry::rect_of("test:window").expect("the collapsed bar is still published");
+    assert!((settled.left_top() - expanded.left_top()).length() < 0.5, "the folded bar keeps the window's top-left instead of jumping to its middle");
+
+    assert_eq!(click(&ctx, &mut fake, "dialog:collapse"), None);
+    for _ in 0..2 {
+        frame(&ctx, &mut fake, Vec::new());
+    }
+    let reopened = registry::rect_of("test:window").expect("the expanded window is published again");
+    assert!((reopened.left_top() - expanded.left_top()).length() < 0.5, "expanding keeps the window's top-left too");
+    assert_eq!(fake.drawn, ["alpha"], "the page shown before the fold draws again");
+    assert_eq!(click(&ctx, &mut fake, "test:cancel"), Some(Button::Cancel));
+    assert_eq!(fake.values, Values::default(), "Cancel still reverts after a fold");
+    assert!(!fake.window.open, "closing closes the window");
+    fake.window.open_at(0, PAGES.len());
+    for _ in 0..3 {
+        frame(&ctx, &mut fake, Vec::new());
+    }
+    assert_eq!(fake.drawn, ["alpha"], "a window opened again comes back unfolded, not folded to its bar");
 }
 
 #[test]
@@ -401,7 +457,7 @@ fn kit_prefs_ids_are_in_ui_text_for_english() {
     walk(&src, &mut ids, &mut files);
     assert!(files > 0 && !ids.0.is_empty(), "the kit's sources name prefs ids to check");
     let english: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(include_str!("../../ui-text/locales/en.json")).expect("the English catalogue is a JSON object");
+        serde_json::from_str(solidcraft_ui_text::SHARED_ENGLISH).expect("the English catalogue is a JSON object");
     let missing: Vec<&String> = ids.0.iter().filter(|id| !english.contains_key(id.as_str())).collect();
     assert!(missing.is_empty(), "not in crates/ui-text/locales/en.json: {missing:?}");
 }

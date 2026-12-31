@@ -45003,65 +45003,91 @@ fn eval_feature_kind(
             }
             Ok(())
         }
-        FeatureKind::Panelize { body, thickness, gap, arrangement, direction } => {
+        FeatureKind::Panelize { body, thickness, width, length, gap, arrangement, direction } => {
             let i = st.bodies.iter().position(|b| &b.name == body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
             let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Unknown(format!("body `{body}`"))) };
             if mb.is_surface() {
                 return Err(DocError::Invalid(format!("Panelize needs a solid body, not the surface `{body}`")));
             }
-            let thickness = val(vals, thickness, Kind::Length)?;
-            if !thickness.is_finite() || thickness <= 0.0 {
-                return Err(DocError::Invalid(format!("a panel's thickness must be more than 0 mm, not {thickness} mm")));
-            }
+            let size = |e: &crate::Expr, key: &str| -> Result<f64> {
+                let v = val(vals, e, Kind::Length)?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(DocError::Invalid(format!("a board's {key} must be more than 0 mm, not {v} mm")));
+                }
+                Ok(v)
+            };
+            let thickness = size(thickness, "thickness")?;
+            let width = width.as_ref().map(|e| size(e, "width")).transpose()?;
+            let length = length.as_ref().map(|e| size(e, "length")).transpose()?;
             let gap = match gap {
                 Some(e) => val(vals, e, Kind::Length)?,
                 None => 0.0,
             };
-            let axis = match direction {
-                crate::PanelAxis::X => Vec3::new(1.0, 0.0, 0.0),
-                crate::PanelAxis::Y => Vec3::new(0.0, 1.0, 0.0),
-                crate::PanelAxis::Z => Vec3::new(0.0, 0.0, 1.0),
+            let (axis, across, along) = match direction {
+                crate::PanelAxis::X => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+                crate::PanelAxis::Y => (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+                crate::PanelAxis::Z => (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
             };
             let bounds = mb.body.exact_bounds().map_err(DocError::Kernel)?;
-            let lo = bounds.min.dot(axis);
-            let hi = bounds.max.dot(axis);
-            let span = hi - lo;
-            const MAX_PANELS: usize = 1000;
-            let mut offsets = Vec::new();
-            let mut at = thickness;
-            while at < span - 1e-6 && offsets.len() < MAX_PANELS {
-                offsets.push(lo + at);
-                at += thickness;
-            }
-            if offsets.is_empty() {
+            let corner = |a: Vec3| bounds.min.dot(a);
+            let far = |a: Vec3| bounds.max.dot(a);
+            const MAX_BOARDS: usize = 1000;
+            let offsets = |span: f64, step: f64| -> Vec<f64> {
+                let mut out = Vec::new();
+                let mut at = step;
+                while at < span - 1e-6 && out.len() < MAX_BOARDS {
+                    out.push(at);
+                    at += step;
+                }
+                out
+            };
+            let stack = offsets(far(axis) - corner(axis), thickness);
+            if stack.is_empty() {
                 return Err(DocError::Invalid(format!(
-                    "a panel's thickness ({thickness} mm) reaches across `{body}` ({span} mm along the axis): nothing is left to cut"
+                    "a board's thickness ({thickness} mm) reaches across `{body}` ({} mm along the axis): nothing is left to cut",
+                    far(axis) - corner(axis)
                 )));
             }
-            if at < span && offsets.len() == MAX_PANELS {
-                return Err(DocError::Invalid(format!("Panelize cuts at most {MAX_PANELS} panels in one operation")));
+            let across_cut = match width {
+                Some(w) => offsets(far(across) - corner(across), w),
+                None => Vec::new(),
+            };
+            let along_cut = match length {
+                Some(l) => offsets(far(along) - corner(along), l),
+                None => Vec::new(),
+            };
+            if stack.len() * (across_cut.len() + 1) * (along_cut.len() + 1) > MAX_BOARDS {
+                return Err(DocError::Invalid(format!("Panelize cuts at most {MAX_BOARDS} boards in one operation")));
             }
-            let (x, y) = match direction {
-                crate::PanelAxis::X => (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
-                crate::PanelAxis::Y => (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
-                crate::PanelAxis::Z => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            let plane_of = |a: Vec3, at: Vec3, b: Vec3, off: f64| {
+                let (u, v) = if a == axis { (across, along) } else if a == across { (axis, along) } else { (axis, across) };
+                Plane { origin: at * off, x: u, y: v }
             };
             let mut pieces: Vec<Traced> = vec![mb.traced()];
-            for offset in offsets {
-                let plane = Plane { origin: axis * offset, x, y };
-                let mut cut = Vec::new();
-                for piece in pieces {
-                    cut.extend(split_by_plane_traced(&piece, &plane)?);
+            for (a, cuts) in [(axis, &stack), (across, &across_cut), (along, &along_cut)] {
+                for off in cuts {
+                    let plane = plane_of(a, a, a, corner(a) + off);
+                    let mut cut = Vec::new();
+                    for piece in pieces {
+                        cut.extend(split_by_plane_traced(&piece, &plane)?);
+                    }
+                    pieces = cut;
                 }
-                pieces = cut;
             }
-            let centre = |piece: &Traced| -> f64 {
-                piece.body.exact_bounds().map(|b| (b.min + b.max) * 0.5).map(|c| c.dot(axis)).unwrap_or(f64::INFINITY)
+            let centre = |piece: &Traced| -> Vec3 {
+                piece.body.exact_bounds().map(|b| (b.min + b.max) * 0.5).unwrap_or(bounds.min)
             };
-            pieces.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+            pieces.sort_by(|a, b| {
+                let (ca, cb) = (centre(a), centre(b));
+                (ca.dot(axis).total_cmp(&cb.dot(axis)))
+                    .then_with(|| ca.dot(across).total_cmp(&cb.dot(across)))
+                    .then_with(|| ca.dot(along).total_cmp(&cb.dot(along)))
+            });
             if *arrangement == crate::PanelArrangement::Spread && gap != 0.0 {
-                for (index, piece) in pieces.iter_mut().enumerate() {
-                    let shift = axis * (gap * index as f64);
+                let lo = corner(axis);
+                for piece in pieces.iter_mut() {
+                    let slab = ((centre(piece).dot(axis) - lo) / thickness).max(0.0) as usize;
+                    let shift = axis * (gap * slab as f64);
                     piece.body = kernel::transform_matrix(&piece.body, translation(shift))?;
                 }
             }

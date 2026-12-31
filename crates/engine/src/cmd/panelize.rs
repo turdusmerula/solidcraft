@@ -17,10 +17,12 @@ use crate::{Result, Session};
 const PANELIZE_CONTRACT: TypedContract<PanelizeParams> = TypedContract::new();
 
 const HELP: &str = concat!(
-    "body: name (the solid to cut into panels); thickness: expr (a panel's thickness along the axis, more than 0); ",
-    "gap?: expr (with arrangement spread, the distance a panel moves for each panel before it: positive opens a space between neighbours, negative overlaps them; default 0); ",
-    "arrangement?: in_place|spread (in_place keeps the panels where the cut leaves them, touching along the cut planes; spread moves every panel after the first along the axis by its index times gap; default in_place); ",
-    "axis?: x|y|z (the axis the panels stack along; default z)",
+    "body: name (the solid to cut into boards); thickness: expr (a board's thickness along the axis, more than 0); ",
+    "width?: expr (a board's width along the second axis; the body is cut to boards this wide; default: the whole width); ",
+    "length?: expr (a board's length along the third axis; default: the whole length); ",
+    "gap?: expr (with arrangement spread, the distance a board moves for each board before it: positive opens a space between neighbours, negative overlaps them; default 0); ",
+    "arrangement?: in_place|spread (in_place keeps the boards where the cut leaves them, touching along the cut planes; spread moves every board after the first along the axis by its index times gap; default in_place); ",
+    "axis?: x|y|z (the axis the boards stack along; default z)",
     feature_common_doc!()
 );
 
@@ -52,6 +54,22 @@ fn panelize(s: &mut Session, p: &Value) -> Result<Value> {
         None if p.get("gap").is_some_and(|v| !v.is_null()) => return Err(bad(cmd, "`gap` must be a number or an expression")),
         None => None,
     };
+    let width = match expr(p, "width") {
+        Some(e) => {
+            check_expr(s, &e, Kind::Length, cmd, "width")?;
+            Some(e)
+        }
+        None if p.get("width").is_some_and(|v| !v.is_null()) => return Err(bad(cmd, "`width` must be a number or an expression")),
+        None => None,
+    };
+    let length = match expr(p, "length") {
+        Some(e) => {
+            check_expr(s, &e, Kind::Length, cmd, "length")?;
+            Some(e)
+        }
+        None if p.get("length").is_some_and(|v| !v.is_null()) => return Err(bad(cmd, "`length` must be a number or an expression")),
+        None => None,
+    };
     let arrangement = match str_(p, "arrangement") {
         None | Some("in_place") => PanelArrangement::InPlace,
         Some("spread") => PanelArrangement::Spread,
@@ -63,5 +81,5 @@ fn panelize(s: &mut Session, p: &Value) -> Result<Value> {
         Some("y") => PanelAxis::Y,
         Some(_) => return Err(bad(cmd, "`axis` must be x, y or z")),
     };
-    add_feature(s, p, FeatureKind::Panelize { body: BodyName(body.into()), thickness, gap, arrangement, direction })
+    add_feature(s, p, FeatureKind::Panelize { body: BodyName(body.into()), thickness, width, length, gap, arrangement, direction })
 }

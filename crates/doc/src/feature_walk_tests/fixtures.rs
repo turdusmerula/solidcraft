@@ -332,7 +332,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
         ),
         (
             "panelize",
-            json!({"type": "panelize", "body": "B", "thickness": "panelize.thickness", "gap": "panelize.gap", "arrangement": "spread", "direction": "z"}),
+            json!({"type": "panelize", "body": "B", "thickness": "panelize.thickness", "width": "panelize.width", "length": "panelize.length", "gap": "panelize.gap", "arrangement": "spread", "direction": "z"}),
         ),
         (
             "tab_slot",

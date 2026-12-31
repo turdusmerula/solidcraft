@@ -3465,16 +3465,26 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         target_features: Vec<FeatureId>,
     },
-    /// Cut a solid body into panels stacked along an axis (carpentry): the body is cut by
-    /// parallel planes `thickness` apart into panels, which the arrangement keeps in place or
-    /// spreads apart (or overlaps) along the axis by `gap`. Nothing measured from the model is
-    /// stored: the cut planes are derived from the body's extent at every rebuild.
+    /// Cut a solid body into boards stacked along an axis (carpentry): the body is cut by
+    /// parallel planes `thickness` apart into boards, which the arrangement keeps in place or
+    /// spreads apart (or overlaps) along the axis by `gap`. `width` and `length` cut the boards
+    /// to a size, the way a panel saw cuts a sheet into boards of one size. Nothing measured from
+    /// the model is stored: the cut planes are derived from the body's extent at every rebuild.
     Panelize {
-        /// The body to cut into panels.
+        /// The body to cut into boards.
         body: BodyName,
-        /// A panel's thickness along the axis.
-        #[walk(length = "Panel thickness")]
+        /// A board's thickness along the axis.
+        #[walk(length = "Board thickness")]
         thickness: Expr,
+        /// A board's width along the second axis (the body is cut to boards this wide; default:
+        /// the body's whole width).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Board width")]
+        width: Option<Expr>,
+        /// A board's length along the third axis (default: the body's whole length).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Board length")]
+        length: Option<Expr>,
         /// With `arrangement: spread`, the distance a panel moves for each panel before it:
         /// positive opens a space between neighbours, negative overlaps them (default 0).
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -36,6 +36,13 @@ pub struct PanelizeParams {
     pub body: String,
     /// A panel's thickness along the axis, more than 0.
     pub thickness: LengthExpr,
+    /// A board's width along the second axis: the body is cut to boards this wide. Default: the
+    /// body's whole width.
+    #[serde(default)]
+    pub width: Option<LengthExpr>,
+    /// A board's length along the third axis. Default: the body's whole length.
+    #[serde(default)]
+    pub length: Option<LengthExpr>,
     /// With `arrangement` `spread`, the distance a panel moves for each panel before it
     /// (positive opens a space, negative overlaps the panels). Default: 0.
     #[serde(default)]

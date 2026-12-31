@@ -539,9 +539,11 @@ living_hinge
   expressions: living_hinge.slot_length, living_hinge.bridge, living_hinge.row_spacing, living_hinge.slot_width, living_hinge.angle, living_hinge.margin, living_hinge.x, living_hinge.y, living_hinge.z
 panelize
   inputs:
-    Panel thickness = panelize.thickness (Length)
+    Board thickness = panelize.thickness (Length)
+    Board width = panelize.width (Length)
+    Board length = panelize.length (Length)
     Gap = panelize.gap (Length)
-  expressions: panelize.thickness, panelize.gap
+  expressions: panelize.thickness, panelize.width, panelize.length, panelize.gap
 tab_slot
   inputs:
     Tabs Per Stretch = tab_slot.count (Unitless)

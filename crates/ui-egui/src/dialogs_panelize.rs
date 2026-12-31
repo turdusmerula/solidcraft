@@ -17,6 +17,8 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 #[derive(Clone, Debug)]
 pub struct Panelize {
     pub thickness: String,
+    pub width: String,
+    pub length: String,
     /// An index into [`ARRANGEMENTS`].
     pub arrangement: usize,
     pub gap: String,
@@ -26,7 +28,7 @@ pub struct Panelize {
 
 impl Default for Panelize {
     fn default() -> Self {
-        Self { thickness: "18 mm".into(), arrangement: 0, gap: "0 mm".into(), axis: 2 }
+        Self { thickness: "18 mm".into(), width: String::new(), length: String::new(), arrangement: 0, gap: "0 mm".into(), axis: 2 }
     }
 }
 
@@ -39,7 +41,14 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
 }
 
 pub fn rows(_app: &SolveApp, host: &mut impl ToolBody, h: &mut Panelize, _inputs: &mut [SelInput]) -> bool {
-    render(host, [Field::expr("panelize_thickness", "ui.panelize.thickness", &mut h.thickness, "")]);
+    render(
+        host,
+        [
+            Field::expr("panelize_thickness", "ui.panelize.thickness", &mut h.thickness, ""),
+            Field::expr("panelize_width", "ui.panelize.width", &mut h.width, "").with_help(tr!(_app, "ui.panelize.width_tip")),
+            Field::expr("panelize_length", "ui.panelize.length", &mut h.length, "").with_help(tr!(_app, "ui.panelize.length_tip")),
+        ],
+    );
     render(
         host,
         [Field::choice(
@@ -64,6 +73,12 @@ pub fn commands(_app: &SolveApp, h: &Panelize, inputs: &[SelInput], extra: &Map<
         "arrangement": ARRANGEMENTS.get(h.arrangement).copied().unwrap_or("in_place"),
         "axis": AXES.get(h.axis).copied().unwrap_or("z"),
     });
+    if !h.width.trim().is_empty() {
+        args["width"] = json!(h.width);
+    }
+    if !h.length.trim().is_empty() {
+        args["length"] = json!(h.length);
+    }
     if h.arrangement == 1 {
         args["gap"] = json!(h.gap);
     }
@@ -76,10 +91,12 @@ pub fn commands(_app: &SolveApp, h: &Panelize, inputs: &[SelInput], extra: &Map<
 }
 
 pub fn for_feature(app: &SolveApp, kind: &FeatureKind) -> Option<(Kind, Vec<SelInput>, Map<String, Value>)> {
-    let FeatureKind::Panelize { body, thickness, gap, arrangement, direction } = kind else { return None };
+    let FeatureKind::Panelize { body, thickness, width, length, gap, arrangement, direction } = kind else { return None };
     let (_, mut inputs) = start(app, CMD)?;
     let h = Panelize {
         thickness: thickness.as_str().into(),
+        width: width.as_deref().map_or_else(String::new, str::to_string),
+        length: length.as_deref().map_or_else(String::new, str::to_string),
         arrangement: match arrangement {
             solidcraft_engine::doc::PanelArrangement::InPlace => 0,
             solidcraft_engine::doc::PanelArrangement::Spread => 1,

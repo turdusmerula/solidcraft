@@ -36,6 +36,35 @@ fn panel_thicknesses(s: &Session) -> Vec<f64> {
 }
 
 #[test]
+fn panelize_cuts_boards_of_a_configured_size() {
+    let mut s = block();
+    panelize(&mut s, json!({"thickness": 10, "width": 30, "length": 50})).unwrap();
+    let st = s.model.state();
+    assert_eq!(st.bodies.len(), 40, "5 slabs x 4 columns x 2 rows");
+    for b in &st.bodies {
+        let bounds = b.body.exact_bounds().unwrap();
+        let (dz, dx, dy) = (bounds.max.z - bounds.min.z, bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y);
+        assert!(dz <= 10.0 + 1e-6 && dx <= 30.0 + 1e-6 && dy <= 50.0 + 1e-6, "{}: {dx} x {dy} x {dz}", b.name);
+    }
+    let full = st.bodies.iter().filter(|b| {
+        let bounds = b.body.exact_bounds().unwrap();
+        let (dz, dx, dy) = ((bounds.max.z - bounds.min.z) as f64, (bounds.max.x - bounds.min.x) as f64, (bounds.max.y - bounds.min.y) as f64);
+        (dz - 10.0).abs() < 1e-6 && (dx - 30.0).abs() < 1e-6 && (dy - 50.0).abs() < 1e-6
+    });
+    assert_eq!(full.count(), 12, "twelve full 10 x 30 x 50 boards");
+}
+
+#[test]
+fn panelize_board_size_follows_parameters() {
+    let mut s = block();
+    run(&mut s, "parameters.add", json!({"name": "board", "expression": "30 mm"}));
+    panelize(&mut s, json!({"thickness": 10, "width": "board"})).unwrap();
+    assert_eq!(s.model.state().bodies.len(), 5 * 4, "width 30: 4 columns");
+    run(&mut s, "parameters.change", json!({"name": "board", "expression": "20 mm"}));
+    assert_eq!(s.model.state().bodies.len(), 5 * 5, "width 20: 5 columns");
+}
+
+#[test]
 fn panelize_cuts_a_body_into_stacked_panels() {
     let mut s = block();
     let reply = panelize(&mut s, json!({})).unwrap();

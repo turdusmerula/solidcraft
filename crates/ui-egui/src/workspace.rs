@@ -417,6 +417,7 @@ pub const TAB_ACCENTS: TabTable = TabTable::new(&[
     tab_style("FORM", AccentRamp::Form, Some("form")),
     tab_style("SHEET METAL", AccentRamp::Sheet, None),
     tab_style("WELDMENTS", AccentRamp::Main, None),
+    tab_style("CARPENTRY", AccentRamp::Main, None),
     tab_style("ASSEMBLE", AccentRamp::Main, None),
     tab_style(ASSEMBLE_MODE_TAB, AccentRamp::Main, None),
     tab_style("INSERT", AccentRamp::Main, None),
@@ -808,8 +809,11 @@ pub struct SpecialtyTab {
     pub icon: &'static str,
 }
 
-pub const SPECIALTY_TABS: &[SpecialtyTab] =
-    &[SpecialtyTab { tab: "SHEET METAL", icon: "sheet" }, SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" }];
+pub const SPECIALTY_TABS: &[SpecialtyTab] = &[
+    SpecialtyTab { tab: "SHEET METAL", icon: "sheet" },
+    SpecialtyTab { tab: "WELDMENTS", icon: "frame_member" },
+    SpecialtyTab { tab: "CARPENTRY", icon: "frame_member" },
+];
 
 /// A tab's row in the toolbar menu: the icon of the command that leads the tab (Model › Create ›
 /// Extrude, Inspect › Measure, View › Views and so on).
@@ -1878,7 +1882,7 @@ mod tests {
         type Slots = fn(&Tokens) -> [egui::Color32; 3];
         let main: Slots = |t| [t.accent, t.selected_ink, t.accent_soft];
         let render: Slots = |t| [t.render_fill, t.render_ink, t.render_soft];
-        let tabs: [(&str, Slots, Option<&str>); 18] = [
+        let tabs: [(&str, Slots, Option<&str>); 19] = [
             ("MODEL", main, None),
             ("SKETCH", |t| [t.sketch_accent, t.sketch_ink, t.sketch_soft], Some("sketch")),
             ("SURFACE", |t| [t.surface_fill, t.surface_ink, t.surface_soft], Some("surface")),
@@ -1886,6 +1890,7 @@ mod tests {
             ("FORM", |t| [t.form_fill, t.form_tab_ink, t.form_soft], Some("form")),
             ("SHEET METAL", |t| [t.sheet_fill, t.sheet_ink, t.sheet_soft], None),
             ("WELDMENTS", main, None),
+            ("CARPENTRY", main, None),
             ("ASSEMBLE", main, None),
             (ASSEMBLE_MODE_TAB, main, None),
             ("INSERT", main, None),
@@ -2379,6 +2384,19 @@ mod tests {
         assert_eq!(modify.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["frame.rotate_member"]);
         let at = |p: &str| panels("WELDMENTS").iter().position(|q| *q == p);
         assert_eq!(at("MODIFY"), at("CREATE").map(|i| i + 1));
+    }
+
+    /// The Carpentry tab opens with a sketch, a Create panel and Parameters/Configurations,
+    /// beside the other design tabs.
+    #[test]
+    fn carpentry_tab_holds_its_panels() {
+        let specs = solidcraft_engine_app::command_specs();
+        assert_eq!(panels("CARPENTRY"), ["SKETCH", "CREATE", "CONFIGURE"]);
+        let (create, n) = layout("CARPENTRY", "CREATE", &specs).unwrap();
+        assert_eq!(create.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["solid.extrude", "solid.living_hinge"]);
+        let (configure, n) = layout("CARPENTRY", "CONFIGURE", &specs).unwrap();
+        assert_eq!(configure.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["parameters.change", "config.table"]);
+        assert!(crate::workspace::choosable_tabs().any(|tab| tab == "CARPENTRY"));
     }
 
     /// Weldments is there in a fresh document (a frame starts from a sketch of its lines), holds

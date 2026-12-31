@@ -665,6 +665,7 @@ pub(super) fn placement_local_feature_in(doc: &Document, f: &Feature, before: &M
     match &f.kind {
         // It reads its anchors' placements from the root.
         FeatureKind::CableBody { .. } => false,
+        FeatureKind::Panelize { .. } => false,
         FeatureKind::Import { file: _, step: _, components: _, skip: _, records: _, body_index: _ }
         | FeatureKind::MeshImport { file: _, meshes: _ }
         // A given net is stored in its component's frame and reads nothing of the model.

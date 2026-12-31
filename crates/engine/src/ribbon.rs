@@ -480,7 +480,7 @@ pub const SECTIONS: &[Section] = &[
     // A wood part starts from a sketch, as a frame does; the tab opens with the solid features
     // carpentry shares with Model until it has tools of its own.
     Section { tab: "CARPENTRY", panel: "SKETCH", promoted: 1, ids: &["sketch.create"] },
-    Section { tab: "CARPENTRY", panel: "CREATE", promoted: 2, ids: &["solid.extrude", "solid.living_hinge"] },
+    Section { tab: "CARPENTRY", panel: "CREATE", promoted: 3, ids: &["carpentry.panelize", "solid.extrude", "solid.living_hinge"] },
     Section { tab: "CARPENTRY", panel: "CONFIGURE", promoted: 2, ids: CONFIGURE },
 ];
 
@@ -890,7 +890,7 @@ mod tests {
         let specs = crate::command_specs();
         assert_eq!(panels("CARPENTRY"), ["SKETCH", "CREATE", "CONFIGURE"]);
         let (create, n) = layout("CARPENTRY", "CREATE", &specs).unwrap();
-        assert_eq!(create.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["solid.extrude", "solid.living_hinge"]);
+        assert_eq!(create.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["carpentry.panelize", "solid.extrude", "solid.living_hinge"]);
         let (configure, n) = layout("CARPENTRY", "CONFIGURE", &specs).unwrap();
         assert_eq!(configure.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["parameters.change", "config.table"]);
         assert_eq!(first_section("solid.extrude"), Some(("MODEL", "CREATE")), "Carpentry reuses the command without moving its home");

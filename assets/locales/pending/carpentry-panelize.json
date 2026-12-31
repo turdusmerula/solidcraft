@@ -1,0 +1,19 @@
+{
+  "en": {
+    "cmd.carpentry_panelize": "Panelize",
+    "feature_name.Panelize": "Panelize",
+    "ui.panelize_title": "Panelize",
+    "ui.panelize.body": "Body to cut",
+    "ui.panelize.body_missing": "pick the body to cut into panels",
+    "ui.panelize.thickness": "Panel thickness",
+    "ui.panelize.arrangement": "Arrangement",
+    "ui.panelize.in_place": "In place",
+    "ui.panelize.spread": "Spread",
+    "ui.panelize.gap": "Gap",
+    "ui.panelize.gap_tip": "The distance a panel moves for each panel before it: positive opens a space between neighbours, negative overlaps them.",
+    "ui.panelize.axis": "Axis",
+    "ui.panelize.axis_x": "X",
+    "ui.panelize.axis_y": "Y",
+    "ui.panelize.axis_z": "Z"
+  }
+}

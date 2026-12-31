@@ -1628,6 +1628,29 @@ impl FoldSide {
 /// lie in a set of faces an edge cuts off).
 pub const UNSTITCH_FACES_OR_EDGES: &str = "Unstitch takes faces to take out or edges to open, not both";
 
+/// How the panels of a [`FeatureKind::Panelize`] lie after the cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, solidcraft_derive::Walk)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelArrangement {
+    /// The panels stay where the cut leaves them, touching along the cut planes.
+    #[default]
+    InPlace,
+    /// Every panel after the first moves along the axis by its index times `gap`:
+    /// a positive `gap` opens a space between neighbours, a negative one overlaps them.
+    Spread,
+}
+
+/// The axis a [`FeatureKind::Panelize`] stacks its panels along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, solidcraft_derive::Walk)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelAxis {
+    X,
+    Y,
+    /// The default: panels lie flat, stacked like boards on a pallet.
+    #[default]
+    Z,
+}
+
 /// Feature definitions.
 // A Shaft Spline keeps every number of its teeth as an expression (28 of them), so it is larger than the
 // other variants. Boxing them would cost an allocation each, and a design holds one value per feature.
@@ -3441,6 +3464,28 @@ pub enum FeatureKind {
         /// Upstream features whose live created bodies are targeted dynamically alongside `targets`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         target_features: Vec<FeatureId>,
+    },
+    /// Cut a solid body into panels stacked along an axis (carpentry): the body is cut by
+    /// parallel planes `thickness` apart into panels, which the arrangement keeps in place or
+    /// spreads apart (or overlaps) along the axis by `gap`. Nothing measured from the model is
+    /// stored: the cut planes are derived from the body's extent at every rebuild.
+    Panelize {
+        /// The body to cut into panels.
+        body: BodyName,
+        /// A panel's thickness along the axis.
+        #[walk(length = "Panel thickness")]
+        thickness: Expr,
+        /// With `arrangement: spread`, the distance a panel moves for each panel before it:
+        /// positive opens a space between neighbours, negative overlaps them (default 0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[walk(length = "Gap")]
+        gap: Option<Expr>,
+        /// How the panels lie after the cut (default: in place).
+        #[serde(default)]
+        arrangement: PanelArrangement,
+        /// The axis the panels stack along (default Z).
+        #[serde(default)]
+        direction: PanelAxis,
     },
     /// Tab and Slot (#17422): tabs on the tab plates' edges where they meet the slot plates, and
     /// matching slots cut through the slot plates, planned by solidcore
@@ -7159,6 +7204,7 @@ impl FeatureKind {
             FeatureKind::Coil { .. } => "CoilFeature",
             FeatureKind::CellGrid { .. } => "CellGridFeature",
             FeatureKind::LivingHinge { .. } => "LivingHingeFeature",
+            FeatureKind::Panelize { .. } => "PanelizeFeature",
             FeatureKind::TabSlot { .. } => "TabSlotFeature",
             FeatureKind::ShaftSpline { .. } => "ShaftSplineFeature",
             FeatureKind::Rib { web: false, .. } => "RibFeature",
@@ -7261,6 +7307,7 @@ impl FeatureKind {
             FeatureKind::Coil { .. } => "coil",
             FeatureKind::CellGrid { .. } => "cell_grid",
             FeatureKind::LivingHinge { .. } => "living_hinge",
+            FeatureKind::Panelize { .. } => "panelize",
             FeatureKind::TabSlot { .. } => "tab_slot",
             FeatureKind::ShaftSpline { .. } => "shaft_spline",
             FeatureKind::SheetBase { .. } => "sheet_base",
@@ -7402,6 +7449,7 @@ impl FeatureKind {
             "CoilFeature" => "coil",
             "CellGridFeature" => "cell_grid",
             "LivingHingeFeature" => "living_hinge",
+            "PanelizeFeature" => "panelize",
             "SolidSweepFeature" => "solid_sweep",
             "TabSlotFeature" => "tab_slot",
             "ShaftSplineFeature" => "shaft_spline",
@@ -7538,6 +7586,7 @@ impl FeatureKind {
             FeatureKind::Coil { .. } => DefaultFeatureKind::Coil,
             FeatureKind::CellGrid { .. } => DefaultFeatureKind::CellGrid,
             FeatureKind::LivingHinge { .. } => DefaultFeatureKind::LivingHinge,
+            FeatureKind::Panelize { .. } => DefaultFeatureKind::Panelize,
             FeatureKind::TabSlot { .. } => DefaultFeatureKind::TabSlot,
             FeatureKind::ShaftSpline { .. } => DefaultFeatureKind::ShaftSpline,
             FeatureKind::Rib { web: false, .. } => DefaultFeatureKind::Rib,
@@ -7810,6 +7859,7 @@ define_default_feature_kinds!(
     Coil => ("Coil", "feature_name.Coil", Some("ui.coil")),
     CellGrid => ("CellGrid", "feature_name.CellGrid", Some("cmd.solid_cell_grid")),
     LivingHinge => ("LivingHinge", "feature_name.LivingHinge", Some("cmd.solid_living_hinge")),
+    Panelize => ("Panelize", "feature_name.Panelize", Some("cmd.carpentry_panelize")),
     SolidSweep => ("SolidSweep", "feature_name.SolidSweep", Some("cmd.solid_solid_sweep")),
     TabSlot => ("TabSlot", "feature_name.TabSlot", Some("cmd.solid_tab_slot")),
     ShaftSpline => ("Shaft Spline", "feature_name.Shaft Spline", Some("cmd.shaft_spline_insert")),

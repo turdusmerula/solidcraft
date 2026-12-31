@@ -150,6 +150,7 @@ mod holes;
 mod join_pieces;
 mod living_hinge;
 mod loft_handles;
+mod panelize;
 mod tab_slot;
 mod terminals;
 mod thread_engagement;
@@ -1107,6 +1108,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(family("cam"));
     v.extend(cell_grid::COMMANDS.iter());
     v.extend(living_hinge::COMMANDS.iter());
+    v.extend(panelize::COMMANDS.iter());
     v.extend(solid_sweep::COMMANDS.iter());
     v.extend(tab_slot::COMMANDS.iter());
     v.extend(mesh::COMMANDS.iter());

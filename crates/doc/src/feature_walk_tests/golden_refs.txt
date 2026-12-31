@@ -199,6 +199,8 @@ living_hinge
   sketches: [1]
   remap_refs: sketch, target_features[0]
   remap_bodies: targets[0]
+panelize
+  remap_bodies: body
 tab_slot
   remap_bodies: slot_plates[0].body, tab_plates[0].body
 sheet_base

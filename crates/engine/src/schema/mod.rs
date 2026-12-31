@@ -237,6 +237,7 @@ pub mod sketch_shapes;
 pub mod slicers;
 pub mod socket_reach;
 pub mod solid_sweep;
+pub mod panelize;
 pub mod split;
 pub mod split_files;
 pub mod surface;

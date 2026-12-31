@@ -45003,6 +45003,71 @@ fn eval_feature_kind(
             }
             Ok(())
         }
+        FeatureKind::Panelize { body, thickness, gap, arrangement, direction } => {
+            let i = st.bodies.iter().position(|b| &b.name == body).ok_or_else(|| DocError::Unknown(format!("body `{body}`")))?;
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Unknown(format!("body `{body}`"))) };
+            if mb.is_surface() {
+                return Err(DocError::Invalid(format!("Panelize needs a solid body, not the surface `{body}`")));
+            }
+            let thickness = val(vals, thickness, Kind::Length)?;
+            if !thickness.is_finite() || thickness <= 0.0 {
+                return Err(DocError::Invalid(format!("a panel's thickness must be more than 0 mm, not {thickness} mm")));
+            }
+            let gap = match gap {
+                Some(e) => val(vals, e, Kind::Length)?,
+                None => 0.0,
+            };
+            let axis = match direction {
+                crate::PanelAxis::X => Vec3::new(1.0, 0.0, 0.0),
+                crate::PanelAxis::Y => Vec3::new(0.0, 1.0, 0.0),
+                crate::PanelAxis::Z => Vec3::new(0.0, 0.0, 1.0),
+            };
+            let bounds = mb.body.exact_bounds().map_err(DocError::Kernel)?;
+            let lo = bounds.min.dot(axis);
+            let hi = bounds.max.dot(axis);
+            let span = hi - lo;
+            const MAX_PANELS: usize = 1000;
+            let mut offsets = Vec::new();
+            let mut at = thickness;
+            while at < span - 1e-6 && offsets.len() < MAX_PANELS {
+                offsets.push(lo + at);
+                at += thickness;
+            }
+            if offsets.is_empty() {
+                return Err(DocError::Invalid(format!(
+                    "a panel's thickness ({thickness} mm) reaches across `{body}` ({span} mm along the axis): nothing is left to cut"
+                )));
+            }
+            if at < span && offsets.len() == MAX_PANELS {
+                return Err(DocError::Invalid(format!("Panelize cuts at most {MAX_PANELS} panels in one operation")));
+            }
+            let (x, y) = match direction {
+                crate::PanelAxis::X => (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+                crate::PanelAxis::Y => (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+                crate::PanelAxis::Z => (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            };
+            let mut pieces: Vec<Traced> = vec![mb.traced()];
+            for offset in offsets {
+                let plane = Plane { origin: axis * offset, x, y };
+                let mut cut = Vec::new();
+                for piece in pieces {
+                    cut.extend(split_by_plane_traced(&piece, &plane)?);
+                }
+                pieces = cut;
+            }
+            let centre = |piece: &Traced| -> f64 {
+                piece.body.exact_bounds().map(|b| (b.min + b.max) * 0.5).map(|c| c.dot(axis)).unwrap_or(f64::INFINITY)
+            };
+            pieces.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+            if *arrangement == crate::PanelArrangement::Spread && gap != 0.0 {
+                for (index, piece) in pieces.iter_mut().enumerate() {
+                    let shift = axis * (gap * index as f64);
+                    piece.body = kernel::transform_matrix(&piece.body, translation(shift))?;
+                }
+            }
+            finish_split(doc, st, f, &mb, i, pieces, warning)?;
+            Ok(())
+        }
         FeatureKind::Split {
             body,
             plane,

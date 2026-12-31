@@ -331,6 +331,10 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
             json!({"type": "living_hinge", "sketch": 1, "profiles": {"type": "indices", "indices": [0]}, "slot_length": "living_hinge.slot_length", "bridge": "living_hinge.bridge", "row_spacing": "living_hinge.row_spacing", "slot_width": "living_hinge.slot_width", "angle": "living_hinge.angle", "margin": "living_hinge.margin", "anchor": ["living_hinge.x", "living_hinge.y", "living_hinge.z"], "clip": "shorten"}),
         ),
         (
+            "panelize",
+            json!({"type": "panelize", "body": "B", "thickness": "panelize.thickness", "gap": "panelize.gap", "arrangement": "spread", "direction": "z"}),
+        ),
+        (
             "tab_slot",
             json!({"type": "tab_slot", "tab_plates": [], "slot_plates": [], "next_plate_key": 3, "count": "tab_slot.count", "spacing": "tab_slot.spacing", "tab_width": "tab_slot.tab_width", "end_distance": "tab_slot.end_distance", "clearance": "tab_slot.clearance", "thickness_clearance": "tab_slot.thickness_clearance", "protrusion": "tab_slot.protrusion", "seed": "tab_slot.seed", "width_jitter": "tab_slot.width_jitter", "tip_chamfer": "tab_slot.tip_chamfer", "relief": "dogbone", "bit_diameter": "tab_slot.bit_diameter"}),
         ),

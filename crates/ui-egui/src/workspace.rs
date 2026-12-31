@@ -2393,7 +2393,7 @@ mod tests {
         let specs = solidcraft_engine_app::command_specs();
         assert_eq!(panels("CARPENTRY"), ["SKETCH", "CREATE", "CONFIGURE"]);
         let (create, n) = layout("CARPENTRY", "CREATE", &specs).unwrap();
-        assert_eq!(create.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["solid.extrude", "solid.living_hinge"]);
+        assert_eq!(create.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["carpentry.panelize", "solid.extrude", "solid.living_hinge"]);
         let (configure, n) = layout("CARPENTRY", "CONFIGURE", &specs).unwrap();
         assert_eq!(configure.iter().take(n).map(|c| c.id).collect::<Vec<_>>(), ["parameters.change", "config.table"]);
         assert!(crate::workspace::choosable_tabs().any(|tab| tab == "CARPENTRY"));

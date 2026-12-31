@@ -216,6 +216,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::TabSlot(_) => Some("solid.tab_slot"),
         Kind::CellGrid(_) => Some("solid.cell_grid"),
         Kind::LivingHinge(_) => Some("solid.living_hinge"),
+        Kind::Panelize(_) => Some("carpentry.panelize"),
         Kind::Weld(_) => Some("weld.create"),
         Kind::RotateMember(_) => Some("frame.rotate_member"),
         Kind::FrameTrim(_) => Some("frame.trim"),

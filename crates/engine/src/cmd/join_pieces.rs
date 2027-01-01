@@ -107,7 +107,9 @@ impl Joining {
         let (tx, rx) = std::sync::mpsc::channel();
         let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
         let watching = progress.clone();
-        let spawned = std::thread::Builder::new().name("join ahead".into()).spawn(move || {
+        // The preview re-evaluates the design: it recurses as deep as the window thread's, so
+        // it gets the same 8 MiB stack; the 2 MiB default overflows on some designs.
+        let spawned = std::thread::Builder::new().name("join ahead".into()).stack_size(8 * 1024 * 1024).spawn(move || {
             let stop = s.stop.clone();
             let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let runs_on = s.doc.runs_on.clone();

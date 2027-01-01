@@ -1804,7 +1804,10 @@ fn start(app: &mut SolveApp) {
     let worker_gate = app.file_load.worker_gate.take();
     // A plugin's failure is worded on the worker, in the window's language.
     let language = app.preferences.language.clone();
-    let spawned = std::thread::Builder::new().name("file-load".into()).spawn(move || {
+    // The worker rebuilds the design it opens: evaluation recurses as deep as the window
+    // thread's, so it gets the same 8 MiB stack (`worker::spawn_with_main_stack`); the 2 MiB
+    // default overflows on some designs (a deep sketch's open, #file-load-stack).
+    let spawned = std::thread::Builder::new().name("file-load".into()).stack_size(8 * 1024 * 1024).spawn(move || {
         let _language = solidcraft_ui_text::scope(&language);
         #[cfg(test)]
         if let Some((started, release)) = worker_gate {

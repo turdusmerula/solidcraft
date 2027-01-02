@@ -1112,8 +1112,18 @@ impl PreviewState {
         let typed_over = self.typing && !self.running_tool && !self.running_motion && stream_key.is_some() && self.running_stream_key == stream_key;
         // A plugin preview or certified retry for inputs since changed: its result would only be
         // dropped, so cancel it at once (#22297, #29568).
+        // The same holds for any plain dialog preview (no value stream, drag, tool or motion):
+        // when its inputs change, the running job's result would only be dropped, so it is
+        // cancelled at once and the latest inputs' preview starts now, however long the old one
+        // still had to run (a slow preview must not hold up the next).
+        let plain_over = self.running_stream_key.is_none()
+            && !self.running_tool
+            && !self.running_motion
+            && !self.running_loft
+            && !self.running_plugin
+            && !self.running_certified;
         if self.running.as_ref().is_some_and(|(k, _)| *k != key)
-            && (other_setup || stale_motion || typed_over || self.running_plugin || self.running_certified)
+            && (other_setup || stale_motion || typed_over || plain_over || self.running_plugin || self.running_certified)
             && self.detached.len() < DETACHED
         {
             self.detach();
@@ -1723,7 +1733,9 @@ fn spawn(pv: &mut PreviewState, key: u64, scratch: Session, cmds: Vec<(String, V
     let (progress, revision, certify) = (work.progress.clone(), work.revision, work.certify);
     let (tx, rx) = std::sync::mpsc::channel();
     // Watched by `progress`, so a job left behind for other inputs skips its remaining features.
-    let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
+    // The preview re-evaluates the design: it recurses as deep as the window thread's, so it
+    // gets the same 8 MiB stack; the 2 MiB default overflows on some designs.
+    let spawned = std::thread::Builder::new().name("preview".into()).stack_size(8 * 1024 * 1024).spawn(move || {
         let outcome = scratch
             .stop_token()
             .within(|| solidcraft_engine::doc::progress::watch(work.progress.clone(), || compute_candidate(&scratch, &cmds, colors, tool, &work)));
@@ -2111,7 +2123,7 @@ fn plates(after: &ModelState, report: Option<&Value>) -> Vec<(String, Arc<Mesh>)
 }
 
 /// The commands whose preview reply a dialog reports on ([`Built::report`]).
-const REPORTS: &[&str] = &["solid.tab_slot", "frame.end_plate.inspect", "solid.living_hinge", "surface.tspline.fill", "surface.tspline.replace"];
+const REPORTS: &[&str] = &["solid.tab_slot", "frame.end_plate.inspect", "solid.living_hinge", "carpentry.panelize", "surface.tspline.fill", "surface.tspline.replace"];
 
 /// The reply a dialog reports on. An Endplate Connector's inspect reply also carries the ends
 /// its feature command (the first) left out.

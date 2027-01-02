@@ -10,6 +10,7 @@
     "ui.panelize.width_tip": "The body is cut to boards this wide. Left empty, a board is as wide as the body.",
     "ui.panelize.length": "Board length",
     "ui.panelize.length_tip": "Left empty, a board is as long as the body.",
+    "ui.panelize.report_boards": "{boards} boards",
     "ui.panelize.arrangement": "Arrangement",
     "ui.panelize.in_place": "In place",
     "ui.panelize.spread": "Spread",

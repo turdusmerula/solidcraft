@@ -5,7 +5,7 @@ use crate::{
     SolveApp,
     dialogs::Kind,
     selection::{BODIES, SelInput, SelectionExt as _},
-    tool_form::Field,
+    tool_form::{Content, Field, Report},
 };
 use serde_json::{Map, Value, json};
 use solidcraft_engine::doc::FeatureKind;
@@ -40,13 +40,13 @@ pub fn start(app: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
     (id == CMD).then(|| (Kind::Panelize(new_panelize(&app.session.doc)), vec![SelInput::new("ui.panelize.body", BODIES, false)]))
 }
 
-pub fn rows(_app: &SolveApp, host: &mut impl ToolBody, h: &mut Panelize, _inputs: &mut [SelInput]) -> bool {
+pub fn rows(app: &SolveApp, host: &mut impl ToolBody, h: &mut Panelize, _inputs: &mut [SelInput]) -> bool {
     render(
         host,
         [
             Field::expr("panelize_thickness", "ui.panelize.thickness", &mut h.thickness, ""),
-            Field::expr("panelize_width", "ui.panelize.width", &mut h.width, "").with_help(tr!(_app, "ui.panelize.width_tip")),
-            Field::expr("panelize_length", "ui.panelize.length", &mut h.length, "").with_help(tr!(_app, "ui.panelize.length_tip")),
+            Field::expr("panelize_width", "ui.panelize.width", &mut h.width, "").with_help(tr!(app, "ui.panelize.width_tip")),
+            Field::expr("panelize_length", "ui.panelize.length", &mut h.length, "").with_help(tr!(app, "ui.panelize.length_tip")),
         ],
     );
     render(
@@ -59,9 +59,24 @@ pub fn rows(_app: &SolveApp, host: &mut impl ToolBody, h: &mut Panelize, _inputs
         )],
     );
     if h.arrangement == 1 {
-        render(host, [Field::expr("panelize_gap", "ui.panelize.gap", &mut h.gap, "").with_help(tr!(_app, "ui.panelize.gap_tip"))]);
+        render(host, [Field::expr("panelize_gap", "ui.panelize.gap", &mut h.gap, "").with_help(tr!(app, "ui.panelize.gap_tip"))]);
     }
-    render(host, [Field::choice("panelize_axis", "ui.panelize.axis", &mut h.axis, &["ui.panelize.axis_x", "ui.panelize.axis_y", "ui.panelize.axis_z"])])
+    let mut enter = render(host, [Field::choice("panelize_axis", "ui.panelize.axis", &mut h.axis, &["ui.panelize.axis_x", "ui.panelize.axis_y", "ui.panelize.axis_z"])]);
+    if let Some(reply) = &app.preview.report {
+        enter |= report(host, reply);
+    }
+    enter
+}
+
+/// The preview's line under the fields: how many boards the current sizes cut. The 3D preview of
+/// the boards themselves is the dialog host's, from the same reply's created bodies.
+fn report(host: &mut impl ToolBody, reply: &Value) -> bool {
+    let Some(boards) = reply.get("created_bodies").and_then(Value::as_array).map(|a| a.len()).filter(|n| *n > 0) else { return false };
+    let key = "ui.panelize.report_boards";
+    let count = boards.to_string();
+    let line = solidcraft_ui_text::locale().format(key, &[("boards", count.as_str())]);
+    render(host, [Field::content("panelize_summary", Content::Report(&[Report::line(key, line)]))]);
+    false
 }
 
 pub fn commands(_app: &SolveApp, h: &Panelize, inputs: &[SelInput], extra: &Map<String, Value>) -> Result<Vec<(String, Value)>, String> {
